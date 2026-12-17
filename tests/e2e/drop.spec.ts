@@ -29,6 +29,9 @@ async function dropFiles(page: Page, ...paths: string[]) {
   }
 }
 
+// a refusal that applied the file after its toast would pass an instant check; opening a project takes a moment, so wait past the toast's life
+const settle = (page: Page) => page.waitForTimeout(1500);
+
 async function saveProject(browser: Browser) {
   const saver = await (await browser.newContext({ acceptDownloads: true })).newPage();
   await saver.goto('./');
@@ -96,6 +99,7 @@ test('given two files and the first is a project, when they are dropped on the p
 
   await expect.poll(async () => (await probeOf(page)).drops).toEqual([true]);
   await expect.poll(async () => (await probeOf(page)).toasts).toContain('Drop one file at a time');
+  await settle(page);
   expect((await probeOf(page)).toasts).not.toContain(`Opened ${name}`);
   expect(page.url()).toBe(url);
   await expect(page.getByRole('button', { name: /^undo/i })).toBeEnabled();
@@ -112,5 +116,6 @@ test('given two unsupported files, when they are dropped on the page, then the d
 
   await expect.poll(async () => (await probeOf(page)).drops).toEqual([true]);
   await expect.poll(async () => (await probeOf(page)).toasts).toContain('Drop one file at a time');
+  await settle(page);
   expect((await probeOf(page)).toasts).not.toContain('That file type is not supported');
 });
