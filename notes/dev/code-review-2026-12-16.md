@@ -316,7 +316,7 @@ Each item is one concern, one PR, with a failing test first where it is a bug (t
 
 1. `fix:` file drops: always `preventDefault`, toast for unsupported files, e2e test (H1).
 2. `fix:` project-loader hardening: validate the whole header before use and bound what a project file can make the app do, with a failing test first (M1, M2, M3, M4). The details of M2 and M3 are in the private advisories.
-3. `feat:` dirty-state tracking, `beforeunload` guard and a confirm before replacing a painting (H2, L9).
+3. `fix:` dirty-state tracking, `beforeunload` guard and a confirm before replacing a painting (H2, L9). These are bugs: the app loses work silently today.
 4. `fix:` WebGL context-loss handling, with a clear message first and recovery after autosave exists (H3).
 5. `ci:` gate deploy on CI, pin or align actions, add Dependabot, review the two critical and ten moderate dev audit findings by hand (M5, M10, L5).
 6. `fix:` cap the brush-preview cache and skip redraws while the library is closed, with a test that counts cache growth (M11).
@@ -360,7 +360,7 @@ Each item is one concern, one PR, with a failing test first where it is a bug (t
 
 ## 9. Issue index
 
-Each finding is filed as its own GitHub issue using the repo templates, except where noted. Priority labels follow the review severity: High = P1, Medium = P2, Low and Info = P3 (P0 is kept for emergencies). Re-rank freely.
+Each finding is filed as its own GitHub issue, except where noted. Bugs use the Bug template. Maintenance items (CI, tests, refactoring, dependencies, tooling) are titled `[CHORE]` and labelled `chore`; the org has no chore template yet, so those use the Feature Request headings. Priority labels follow the review severity: High = P1, Medium = P2, Low and Info = P3 (P0 is kept for emergencies). Re-rank freely.
 
 | Finding | Priority | Issue |
 | --- | --- | --- |
