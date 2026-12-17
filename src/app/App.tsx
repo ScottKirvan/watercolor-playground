@@ -20,6 +20,7 @@ import { useKeyboard } from './keyboard';
 import { watchForUpdates } from './serviceWorker';
 import { bumpResize } from './resize';
 import type { AppStore } from './store';
+import { showToast } from './toast';
 
 /** Everything but the paper: toolbars, panels and overlays. Rendered once the engine exists. */
 function Chrome() {
@@ -68,7 +69,9 @@ export function App() {
   const onDragOver = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
   const onDrop = (e: DragEvent) => {
     const f = e.dataTransfer?.files?.[0];
-    if (f && app?.dropFile(f, e.clientX, e.clientY)) e.preventDefault();
+    if (!f) return;
+    e.preventDefault();
+    if (!app?.dropFile(f, e.clientX, e.clientY)) showToast('That file type is not supported');
   };
 
   return (
