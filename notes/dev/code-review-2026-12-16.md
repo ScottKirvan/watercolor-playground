@@ -357,3 +357,39 @@ Each item is one concern, one PR, with a failing test first where it is a bug (t
   - trusted drag events via the DevTools protocol: `.wcp` drop prevented, `.txt` drop **not** prevented (H1);
   - probe of `isContextLost()` with the project's own Playwright GL flags versus the working flag (M6).
 - The scripts were throwaway, used local absolute paths, and are not in the repo; each finding above says how to reproduce it. `vite-node` was fetched with `npx` for the parser scripts. A local `vite preview` server was started for the browser checks and stopped afterwards, and the working tree was unchanged by the review.
+
+## 9. Issue index
+
+Each finding is filed as its own GitHub issue using the repo templates, except where noted. Priority labels follow the review severity: High = P1, Medium = P2, Low and Info = P3 (P0 is kept for emergencies). Re-rank freely.
+
+| Finding | Priority | Issue |
+| --- | --- | --- |
+| H1 | P1 | [#18](https://github.com/ScottKirvan/watercolor-playground/issues/18) |
+| H2 | P1 | [#19](https://github.com/ScottKirvan/watercolor-playground/issues/19); also related to [#7](https://github.com/ScottKirvan/watercolor-playground/issues/7) |
+| H3 | P1 | [#20](https://github.com/ScottKirvan/watercolor-playground/issues/20) |
+| M1 | P2 | [#21](https://github.com/ScottKirvan/watercolor-playground/issues/21) |
+| M2 | P2 | Private draft security advisory (maintainers only) |
+| M3 | P2 | Private draft security advisory (maintainers only) |
+| M4 | P2 | [#22](https://github.com/ScottKirvan/watercolor-playground/issues/22) |
+| M5 | P2 | [#23](https://github.com/ScottKirvan/watercolor-playground/issues/23) |
+| M6 | P2 | [#24](https://github.com/ScottKirvan/watercolor-playground/issues/24) |
+| M7 | P2 | [#25](https://github.com/ScottKirvan/watercolor-playground/issues/25) |
+| M8 | P2 | [#26](https://github.com/ScottKirvan/watercolor-playground/issues/26) |
+| M9 | P2 | [#27](https://github.com/ScottKirvan/watercolor-playground/issues/27) |
+| M10 | P2 | [#28](https://github.com/ScottKirvan/watercolor-playground/issues/28) |
+| M11 | P2 | [#29](https://github.com/ScottKirvan/watercolor-playground/issues/29) |
+| L1 | P3 | [#30](https://github.com/ScottKirvan/watercolor-playground/issues/30) |
+| L2 | P3 | [#31](https://github.com/ScottKirvan/watercolor-playground/issues/31) |
+| L3 | P3 | [#32](https://github.com/ScottKirvan/watercolor-playground/issues/32) |
+| L4 | P3 | [#33](https://github.com/ScottKirvan/watercolor-playground/issues/33) |
+| L5 | P3 | [#34](https://github.com/ScottKirvan/watercolor-playground/issues/34) |
+| L6 | P3 | [#35](https://github.com/ScottKirvan/watercolor-playground/issues/35) |
+| L7 | P3 | [#36](https://github.com/ScottKirvan/watercolor-playground/issues/36) |
+| L8 | P3 | [#37](https://github.com/ScottKirvan/watercolor-playground/issues/37) |
+| L9 | P2 | Already covered by [#7](https://github.com/ScottKirvan/watercolor-playground/issues/7) (evidence added as a comment) |
+| L10 | P3 | [#38](https://github.com/ScottKirvan/watercolor-playground/issues/38) |
+| L11 | P3 | [#39](https://github.com/ScottKirvan/watercolor-playground/issues/39) |
+| L12 | P3 | [#40](https://github.com/ScottKirvan/watercolor-playground/issues/40) |
+| I1 | P3 | [#41](https://github.com/ScottKirvan/watercolor-playground/issues/41) |
+| I2 | P3 | [#42](https://github.com/ScottKirvan/watercolor-playground/issues/42) |
+| I3 | P3 | [#43](https://github.com/ScottKirvan/watercolor-playground/issues/43) |
