@@ -1,4 +1,25 @@
-# CLAUDE.md — ScooterGitTemplate
+# CLAUDE.md — watercolor-playground
+
+## About This Project
+
+A fork of [msurguy/watercolor-playground](https://github.com/msurguy/watercolor-playground):
+a client-side watercolour painting app. TypeScript, a custom WebGL2 fluid simulation with
+spectral pigment mixing, and a Preact + `@preact/signals` UI, built with Vite. No backend.
+The fork adds an installable, offline-capable PWA layer, tests, CI and release tooling.
+`main` deploys to GitHub Pages.
+
+- `src/engine/` — simulation, renderer, brushes, papers, spectral colour, undo history.
+  `Engine.ts` is large and due to be split (see `notes/dev/initial-code-review.md`).
+- `src/app/` — app state (`store.ts`), tool registry (`registry.ts`), keyboard, PWA updates.
+- `src/text/`, `src/shapes/`, `src/fill/`, `src/draw/`, `src/reference/`, `src/export/`,
+  `src/project/`, `src/hand/` — feature tools; `src/components/` and `src/ui/` for UI.
+- `notes/dev/upstream-workflow.md` — how fork-only paths are kept out of upstream
+  contributions. Read it before any `contrib/` or upstream-sync work.
+
+Commands (as CI runs them, `.github/workflows/ci.yml`): `npm ci`, `npx tsc -b`,
+`npm test` (vitest: `src/**/*.test.ts`, `tests/build/`), `npx playwright install
+chromium`, `npm run test:e2e` (Playwright against a preview build). No lint or formatter
+config exists yet.
 
 ## Keeping This File Current
 
