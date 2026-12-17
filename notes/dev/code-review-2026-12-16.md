@@ -19,7 +19,7 @@
 | 1 | **H1** Dropping an unsupported file onto the page is not prevented, so the browser's default action (opening the file over the app) is left to run | A one-gesture, unrecoverable loss if the browser follows through (the event behaviour is confirmed; the navigation itself was not observed headless) |
 | 2 | **H2** No guard for unsaved work: no autosave, no unload warning, and opening a project silently replaces the current painting | The same loss through three more paths |
 | 3 | **H3** No WebGL context-loss handling | On phones and tablets the GPU can drop the context; the canvas then dies and the painting is gone |
-| 4 | **M1–M3** The project loader trusts the file: it is non-atomic, **two separate fields make the browser request an arbitrary URL** (confirmed in a real browser), and it can be made to inflate a decompression bomb | A shared `.wcp` can corrupt a session, leak the viewer's IP address, or exhaust memory |
+| 4 | **M1–M3** The project loader trusts the file and is not atomic; it does not validate what it reads. Two of these findings are withheld from this public note and tracked in private security advisories | A shared `.wcp` can corrupt a session or worse; see the advisories |
 | 5 | **M5** Every push to `main` deploys to production without waiting for CI | A red build still ships |
 | 6 | **M6** The e2e suite can pass with a dead WebGL context, and nothing tests painting at all | The tests give more confidence than they earn |
 | 7 | **M11** Dragging the custom colour picker leaks about 2 MB of canvas memory per colour, without limit | A long drag can exhaust memory, most likely on phones |
@@ -76,8 +76,8 @@ Evidence: **[browser]** = reproduced in Chromium against the built app; **[run]*
 | H2 | High | Data loss | No autosave, no unload guard, and Open replaces the painting without asking [browser] |
 | H3 | High | Reliability | No WebGL context-loss handling; after a loss the app looks alive but is dead [browser] |
 | M1 | Medium | Robustness | Project open is non-atomic and header fields are not validated [read, partly run] |
-| M2 | Medium | Security | A project file can make the browser request an arbitrary URL, through **two** separate fields [browser] |
-| M3 | Medium | Security | Decompression bomb in the `.wcp` reader [run] |
+| M2 | Medium | Security | Withheld: tracked in a private draft security advisory |
+| M3 | Medium | Security | Withheld: tracked in a private draft security advisory |
 | M4 | Medium | Robustness | Brush tips from files or storage are not validated [read] |
 | M5 | Medium | CI/CD | Deploy is not gated on CI and ships without tests [read] |
 | M6 | Medium | Quality | The core has no tests, and the e2e suite can pass on a dead GL context [read, run, browser] |
@@ -146,24 +146,8 @@ The risk is made larger by the engine's own memory budget. Its comments put live
 
 **Fix:** validate the whole header against a schema first (types, finite numbers, ranges, rects inside the sheet, enum values, array lengths), and only then touch the engine. Build every new resource before disposing any old one, so a failure leaves the current painting intact.
 
-### M2. A project file can make the browser request an arbitrary URL, through two fields
-**Where:** (1) `src/ui/customBrushes.ts:73` (`fetch(s.png)`), reached from `src/app/store.ts:298–303`; (2) `src/components/Palette.tsx` (the "well" swatches, `style={{ background: previous.hex }}` and `current.hex`), fed from `src/app/store.ts:295` (`customEntry(h.tool.hex)`). **[browser]**
-
-Both values come straight out of the project file's JSON header, and nothing validates them.
-
-1. **`header.brushes[].png`.** `brushFromStored` is meant to decode a PNG data URL, but it calls `fetch()` on the string unchanged.
-2. **`header.tool.hex`.** This is meant to be `#rrggbb`. If it matches no palette entry it becomes a "Custom" pigment with the raw string as its `hex`, and the Palette panel writes that string into an element's CSS `background`. A value such as `url(http://…/x.png)` is a valid CSS background, so the browser fetches it. (Because it is assigned as a single property value, it cannot add other CSS declarations; the risk is the outbound request.)
-
-**Evidence:** I built a 894-byte `.wcp` with the real `writeProject` whose brush `png` is `http://127.0.0.1:4555/brush-beacon.png` and whose `tool.hex` is `url(http://127.0.0.1:4555/css-beacon.png)`, ran a small HTTP server on that port, and opened the file in the built app in Chromium. The app reported "Opened evil.wcp" and **my server received both requests: `/brush-beacon.png` and `/css-beacon.png`**. In a real attack the URL would be an attacker's server: opening the file reveals the viewer's IP address and that they opened it, and it can send blind GET requests to addresses on their local network. There is no Content Security Policy to block either.
-
-**Fix:** validate `tool.hex` against `/^#[0-9a-f]{6}$/i` and accept only brush strings that start with `data:image/png;base64,` and are under a size cap, rejecting everything else before use. Decode the brush from the bytes instead of passing the string to `fetch`. Also add a CSP `<meta>` tag (`connect-src` and `img-src` limited to `'self'`, the two MediaPipe hosts, `data:` and `blob:`), which needs testing against Workbox and the Vite build output. Both vectors make good first failing tests.
-
-### M3. Decompression bomb in the `.wcp` reader
-**Where:** `src/project/format.ts:58–63` (`inflate`) and `:128–129`. **[run]**
-
-`inflate` reads the entire decompressed stream into memory and only then compares its length with the declared `rawLen`. The declared and expected sizes (`rawLen` and `entry.w × h × channels × 2`) are both taken from the file, and the check against the expected size happens **after** inflation. I built a **255 KiB** file declaring an 8-byte layer whose payload inflates to 256 MiB: `readProject` correctly threw "damaged", but only after peak process memory grew by about **282 MiB**. Deflate can reach roughly 1000:1, so a file of a few MB can exhaust the tab. The Open button, drag-and-drop and the OS file handler all reach this code.
-
-**Fix:** compare `rawLen` with the expected size (and a global cap) before inflating, then read the stream incrementally and abort as soon as the output exceeds `rawLen`.
+### M2 and M3. Withheld from this public note
+Two findings about how the project-file reader handles hostile files are tracked as **private draft security advisories** on this repository rather than described here, because the repository is public. This review rates both **Medium**. The suggested direction is the same as for M1: validate everything read from a project file before use, and bound what a project file can make the app do. Each should get a failing test first.
 
 ### M4. Brush tips from files and storage are not validated
 **Where:** `src/ui/customBrushes.ts` `brushFromStored`; `src/engine/brushes.ts` `buildBrush`; `Engine.tipTexture`. **[read]**
@@ -319,7 +303,7 @@ I read all 677 lines of `shaders.ts`: the fluid passes (advection, divergence, p
 
 - **A real, working design.** The spectral pigment model, the sleep/wake simulation that only runs where water is, and copy-on-write tile undo with bounded memory are non-trivial and carefully reasoned, and the comments explain why.
 - **Strict, clean TypeScript.** `strict`, no unused locals or parameters, no `any`, `@ts-ignore` or non-null-assertion misuse found, and the type check passes.
-- **Small attack surface.** No `innerHTML`, `eval` or dynamic code; the only `fetch` calls load bundled fonts (a fixed list) and brush PNGs (see M2); everything is client-side.
+- **Small attack surface.** No `innerHTML`, `eval` or dynamic code; the only `fetch` calls load bundled fonts (a fixed list) and stored brush images; everything is client-side.
 - **Defensive where it counts.** Every `localStorage` access is wrapped in `try/catch`; the `.wcp` parser checks magic bytes, version and lengths against the file size; `CompressionStream` support is feature-detected.
 - **Good extension seam.** A new tool is one folder and one registry line.
 - **Hand mode is considered.** Dwell fires once per rest (so a long rest on Undo undoes once), the destructive "Clear" is two-step, and the camera is released on every failure path.
@@ -331,7 +315,7 @@ I read all 677 lines of `shaders.ts`: the fluid passes (advection, divergence, p
 Each item is one concern, one PR, with a failing test first where it is a bug (the repo's own rules). This is a suggestion; none has been started and no issues have been filed.
 
 1. `fix:` file drops: always `preventDefault`, toast for unsupported files, e2e test (H1).
-2. `fix:` project-loader hardening: header schema validation (including `tool.hex`), PNG data-URL check, inflate size cap, tip-size check, each with a failing test first (M1–M4). The two outbound requests in M2 and the oversized inflate in M3 make good first red tests.
+2. `fix:` project-loader hardening: validate the whole header before use and bound what a project file can make the app do, with a failing test first (M1, M2, M3, M4). The details of M2 and M3 are in the private advisories.
 3. `feat:` dirty-state tracking, `beforeunload` guard and a confirm before replacing a painting (H2, L9).
 4. `fix:` WebGL context-loss handling, with a clear message first and recovery after autosave exists (H3).
 5. `ci:` gate deploy on CI, pin or align actions, add Dependabot, review the two critical and ten moderate dev audit findings by hand (M5, M10, L5).
@@ -363,10 +347,10 @@ Each item is one concern, one PR, with a failing test first where it is a bug (t
 ### Evidence: what was run
 
 - `npm ci`, `tsc -b` (clean), `npm test` (26 of 26 pass), `npm run test:e2e` (7 of 7 pass locally, on a lost GL context; see M6), `npm audit` (full and `--omit=dev`).
-- **Parser scripts** (`vite-node` against the real `readProject` / `writeProject`): a header with a remote brush URL and a nonsense colour is accepted unchanged; a 255 KiB file that inflates to 256 MiB grew peak memory by about 282 MiB before being rejected (M1–M3).
+- **Parser scripts** (`vite-node` against the real `readProject` / `writeProject`): used for M1, M2 and M3. The results for M2 and M3 are in the private advisories.
 - **Spectral check:** table shapes and finiteness, and a colour round trip (L11).
 - **Browser checks** (Playwright, desktop Chromium, `--use-angle=swiftshader`, against the built app served by `vite preview`, with a local HTTP server as a request sink):
-  - open a crafted project over a painting: no dialog, Undo disabled afterwards, and **both** beacon URLs requested (H2, M2);
+  - open a project over a painting: no dialog, and Undo disabled afterwards (H2); the same run was used for M2, whose results are in the private advisory;
   - close a page that has a painting, with `runBeforeUnload`: no dialog (H2);
   - list the canvas's event listeners (no `webglcontextlost`), force a context loss with `WEBGL_lose_context`: stays lost, page shows no message (H3);
   - 60 colour changes: 840 canvases created; after forced GC, live canvases 40 → 880 (M11);
