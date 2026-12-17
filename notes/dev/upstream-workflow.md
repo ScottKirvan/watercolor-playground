@@ -23,7 +23,7 @@ Upstream's own conventions differ from ours. His commit messages are plain imper
 | --- | --- |
 | `origin` | this fork |
 | `upstream` | the upstream author's repo (read access only for us) |
-| `upstream-main` | local branch that only fast-forwards from `upstream/main`. It never receives our commits, so it is always a clean copy of his code. [Proposed — unconfirmed: the name, and whether to push it to `origin`; for now it is local only.] |
+| `upstream-main` | local branch that only fast-forwards from `upstream/main`. It never receives our commits, so it is always a clean copy of his code. It is also pushed to `origin`, as the mirror that `contrib/` draft PRs target (`CLAUDE.md` asks for a draft PR against a pushed mirror for every branch not meant for `main`). [Proposed — unconfirmed: the name.] |
 | `main` | his code plus our layer plus any merged contributions. Never rewritten. Changes arrive by rebase and merge (so release-please keeps its notes), and upstream changes arrive by merge. |
 | `contrib/<topic>` | a contribution branch built on `upstream/main` with product changes only. [Proposed — unconfirmed: the `contrib/` prefix.] |
 
@@ -34,7 +34,10 @@ git remote add upstream https://github.com/msurguy/watercolor-playground
 git fetch upstream
 git branch upstream-main upstream/main
 git branch --set-upstream-to=upstream/main upstream-main
+gh repo set-default ScottKirvan/watercolor-playground
 ```
+
+The last line matters. Once a clone has two GitHub remotes, `gh` may resolve to the upstream repo, and `gh pr view` and `gh pr create` then quietly act on the wrong repository.
 
 ## Making a contribution
 
@@ -53,6 +56,7 @@ If a feature is already merged into the fork with its tests in separate commits,
 ```bash
 git fetch upstream
 git switch upstream-main && git merge --ff-only upstream/main
+git push origin upstream-main               # keep the mirror current
 git switch -c chore/sync-upstream main      # then
 git merge upstream-main                      # resolve, build, test
 ```
