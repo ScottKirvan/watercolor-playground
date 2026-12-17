@@ -68,9 +68,11 @@ export function App() {
   // drop an image anywhere to use it as the reference or make a brush from it
   const onDragOver = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
   const onDrop = (e: DragEvent) => {
-    const f = e.dataTransfer?.files?.[0];
+    const files = e.dataTransfer?.files;
+    const f = files?.[0];
     if (!f) return;
     e.preventDefault();
+    if (files.length > 1) return showToast('Drop one file at a time');
     if (!app?.dropFile(f, e.clientX, e.clientY)) showToast('That file type is not supported');
   };
 
