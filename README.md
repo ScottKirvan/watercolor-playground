@@ -74,7 +74,7 @@ On Windows and Linux, use Ctrl instead of ⌘.
 You need [Node.js](https://nodejs.org/) 20 or newer.
 
 ```bash
-git clone https://github.com/msurguy/watercolor-playground.git
+git clone https://github.com/ScottKirvan/watercolor-playground.git
 cd watercolor-playground
 npm install
 npm run dev      # opens at http://localhost:5173
