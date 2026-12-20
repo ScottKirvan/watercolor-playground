@@ -1,6 +1,7 @@
 import { BRUSH_PRESETS, buildBrush, type Brush } from './brushes';
 import { GL, type DoubleTarget, type Format, type Program, type Rect, type Target } from './gl';
-import { History, type StepInfo, type StepKind } from './history';
+import { planSteps, SIM_STEP } from './fixedStep';
+import { History,type StepInfo, type StepKind } from './history';
 import { DEFAULT_PAPER, linearRGB, PAPERS, type PaperPreset } from './papers';
 import * as S from './shaders';
 import { pigmentFromHex, type Pigment } from './spectral';
@@ -126,7 +127,7 @@ const PAN_KEEP = 48;           // CSS px of the sheet that always stays on scree
 const FIX_DURATION = 1.2;
 const WET_THRESHOLD = 0.004;   // below this nothing moves, so the sim can sleep
 const MASK_BLOCK = 16;         // texels per wet-mask cell
-const MASK_EVERY = 10;         // frames between wet-mask readbacks that trim the active rect
+const MASK_EVERY = 10;         // simulation steps between wet-mask readbacks that trim the active rect
 const MASK_MARGIN = MASK_BLOCK + 8;
 const PROTECT_MARGIN = 24;     // texels around a dab / fill band saved for undo, where its water and pigment spread to
 const DESK = [1, 1, 1];      // the table the sheet lies on (sRGB)
@@ -212,6 +213,8 @@ export class WatercolorEngine {
   private brushNow = { x: 0, y: 0, r: 0 };
   private raf = 0;
   private lastFrame = 0;
+  private simClock: number | null = null;      // rAF timestamp of the previous frame of an unbroken run of awake frames
+  private simAcc = 0;                          // seconds of simulation owed (see fixedStep.ts)
   private seenEvictions = 0;           // history.evictions as of the last onHistoryChange
 
   // input
@@ -1843,31 +1846,46 @@ export class WatercolorEngine {
     }
   }
 
+  /** One fixed simulation step: grow the region, run the passes, now and then trim the region. */
+  private simulate() {
+    const dt = SIM_STEP;
+    // Grow the simulated region as fast as the wet front can move: slow diffusive
+    // creep plus a share of the (decaying) flow speed
+    this.flowSpeed *= Math.exp(-dt * (3.0 - this.params.flow * 2.4));
+    // (velocity is masked to ~0 at the wet front, so the front itself only creeps)
+    this.growCarry += 0.4 + Math.min(3, 0.15 * this.flowSpeed * dt * (this.dw / this.velocity.w));
+    const grow = Math.floor(this.growCarry);
+    if (grow > 0) {
+      this.growCarry -= grow;
+      const a = this.active!;
+      this.touch({ x0: Math.max(0, a.x0 - grow), y0: Math.max(0, a.y0 - grow), x1: Math.min(this.dw, a.x1 + grow), y1: Math.min(this.dh, a.y1 + grow) }, false, false);
+    }
+    this.step(dt);
+    if (this.fixTimer <= 0 && ++this.maskCounter >= MASK_EVERY) { this.maskCounter = 0; this.trimActive(); }
+  }
+
   private frame = (now: number) => {
     this.raf = 0;
     const dt = clamp((now - this.lastFrame) / 1000, 1 / 240, 1 / 30);
     this.lastFrame = now;
-    this.brushNow.r = 0;
+    const elapsed = this.simClock === null ? SIM_STEP : Math.max(0, (now - this.simClock) / 1000);
+    this.simClock = now;
 
     this.processInput(dt);
 
     const awake = this.active !== null &&
       (this.stroke !== null || this.fixTimer > 0 || now < this.minAwakeUntil || now < this.wetUntil());
+    let steps = 0;
     if (awake) {
-      // Grow the simulated region as fast as the wet front can move: slow diffusive
-      // creep plus a share of the (decaying) flow speed
-      this.flowSpeed *= Math.exp(-dt * (3.0 - this.params.flow * 2.4));
-      // (velocity is masked to ~0 at the wet front, so the front itself only creeps)
-      this.growCarry += 0.4 + Math.min(3, 0.15 * this.flowSpeed * dt * (this.dw / this.velocity.w));
-      const grow = Math.floor(this.growCarry);
-      if (grow > 0) {
-        this.growCarry -= grow;
-        const a = this.active!;
-        this.touch({ x0: Math.max(0, a.x0 - grow), y0: Math.max(0, a.y0 - grow), x1: Math.min(this.dw, a.x1 + grow), y1: Math.min(this.dh, a.y1 + grow) }, false, false);
-      }
-      this.step(dt);
-      if (this.fixTimer <= 0 && ++this.maskCounter >= MASK_EVERY) { this.maskCounter = 0; this.trimActive(); }
+      const plan = planSteps(this.simAcc, elapsed);
+      this.simAcc = plan.acc;
+      steps = plan.steps;
+      for (let i = 0; i < steps && this.active; i++) this.simulate();
+    } else {
+      this.simAcc = 0;
+      this.simClock = null;
     }
+    if (steps > 0 || !awake) this.brushNow.r = 0;
     this.render();
     // a stroke that ran the undo memory dry dropped old steps: the list should say so
     if (this.history.evictions !== this.seenEvictions) this.notifyHistory();
