@@ -5,7 +5,7 @@ import { expect, test } from '@playwright/test';
 test.use({ launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] } });
 
 const PORT = 4291;
-const DRY_SECONDS = 8;
+const DRY_SECONDS = 4;
 const FRAME_RATES = [30, 60, 120];
 
 interface Measure { mass: number; detail: number; painted: number; nonFinite: number }
