@@ -1,7 +1,7 @@
 import { BRUSH_PRESETS, buildBrush, type Brush } from './brushes';
 import { GL, type DoubleTarget, type Format, type Program, type Rect, type Target } from './gl';
 import { planSteps, SIM_STEP } from './fixedStep';
-import { History,type StepInfo, type StepKind } from './history';
+import { History, type StepInfo, type StepKind } from './history';
 import { DEFAULT_PAPER, linearRGB, PAPERS, type PaperPreset } from './papers';
 import * as S from './shaders';
 import { pigmentFromHex, type Pigment } from './spectral';

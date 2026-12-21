@@ -6,7 +6,8 @@
 export const SIM_STEP = 1 / 60;
 /** Past this many steps in one frame the device is too slow to keep up: the sim slows down instead of spiralling. */
 export const MAX_STEPS_PER_FRAME = 2;
-// a frame 5% short of a step still counts as one, so vsync jitter at 60 Hz cannot skip or double a step
+// a frame up to 10% (1.7 ms) short of a step still counts as one, so vsync jitter at 60 Hz cannot skip or double a step;
+// the time is carried, not discarded, so other refresh rates (144 Hz is covered by a test) keep the exact step rate
 const TOLERANCE = 0.1;
 
 export interface StepPlan { steps: number; acc: number }
