@@ -2,6 +2,7 @@ import { computed, effect, signal } from '@preact/signals';
 import { BRUSH_PRESETS, buildBrush, type Brush } from '../engine/brushes';
 import { clampDocSize, DEFAULT_PARAMS, MAX_ZOOM, MIN_ZOOM, WatercolorEngine, type DocState, type DocumentSnapshot, type Params, type Tool } from '../engine/Engine';
 import type { StepInfo } from '../engine/history';
+import type { Precision } from '../engine/precision';
 import { DEFAULT_PAPER, PAPER_SIZES, PAPERS, type PaperPreset } from '../engine/papers';
 import { ExportStore } from '../export/ExportStore';
 import type { HandMode } from '../hand/HandMode';
@@ -31,6 +32,7 @@ const BRUSH_KEY = 'watercolor.brush';
 const PAPER_KEY = 'watercolor.paper';
 const PAPER_LOOK_KEY = 'watercolor.paperLook';
 const PAPER_SIZE_KEY = 'watercolor.paperSize';
+const PRECISION_KEY = 'watercolor.highPrecision';
 /** Zoom stops for the zoom buttons and keys (Figma-like). */
 const ZOOM_STEPS = [0.02, 0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 
@@ -76,12 +78,18 @@ export class AppStore {
   readonly previewHex = computed(() => (this.current.value.pigment.white ? '#3b4552' : this.current.value.hex));
   /** Every undo step, oldest first, and how many are applied. */
   readonly history = signal<{ list: StepInfo[]; index: number }>({ list: [], index: 0 });
+  /** Painting that has not been saved but whose undo history was cleared (a precision switch), so `canUndo` no longer shows it. */
+  private readonly unsavedBeyondHistory = signal(false);
   readonly canUndo = computed(() => this.history.value.index > 0);
   readonly canRedo = computed(() => this.history.value.index < this.history.value.list.length);
   /** Small panels that drop down under the action bar, one at a time. */
   readonly popover = signal<PopoverId | null>(null);
   readonly libraryOpen = signal(false);
   readonly confirmClear = signal(false);
+  /** Experimental: store the simulation as 32-bit floats. Changes only when a switch has succeeded. */
+  readonly highPrecision = persisted(PRECISION_KEY, { on: false }, v => ({ on: v.on === true }));
+  /** The precision a confirmation is waiting on, or null. */
+  readonly precisionPrompt = signal<Precision | null>(null);
   readonly hintGone = signal(false);
   /** The sheet as chosen in the Paper panel (remembered for next time). */
   readonly paperSize = persisted<PaperSizeChoice>(PAPER_SIZE_KEY, { preset: 'screen', w: 0, h: 0 }, sanitizeSize);
@@ -123,14 +131,18 @@ export class AppStore {
         if (cur[0] !== d[0] || cur[1] !== d[1]) this.docSize.value = d;
         bumpView();
       },
-    }, size.preset === 'screen' ? null : [size.w, size.h]);
+    }, size.preset === 'screen' ? null : [size.w, size.h], this.highPrecision.peek().on ? 'float32' : 'half');
+    if (this.highPrecision.peek().on && this.engine.precision === 'half') {
+      this.highPrecision.value = { on: false };
+      showToast(`High precision is off: ${this.engine.precisionFallback ?? 'this device cannot do it'}`);
+    }
     this.navigation = new Navigation(this.engine, canvas);
     const ctx = { engine: this.engine };
     for (const def of PANEL_TOOLS) this.panelTools.set(def.id, { def, tool: def.create(ctx) });
     this.reference = new ReferenceStore(this.engine);
     this.exporter = new ExportStore(this.engine, () => this.paper.peek().name);
     this.project = new ProjectStore(this);
-    this.updates = new UpdateStore({ hasUnsavedWork: () => this.canUndo.peek(), save: () => this.project.save() });
+    this.updates = new UpdateStore({ hasUnsavedWork: () => this.canUndo.peek() || this.unsavedBeyondHistory.peek(), save: () => this.project.save() });
 
     // mirror state into the engine (paper and reference changes are recorded as undo steps by the actions below)
     effect(() => this.engine.setParams(this.params.value));
@@ -163,6 +175,33 @@ export class AppStore {
     for (const [id, p] of this.panelTools) if (p.tool.active.peek() && id !== t) p.tool.deactivate();
     this.tool.value = t;
     if (this.isPanelTool(t)) this.panelTools.get(t)!.tool.activate();
+  }
+
+  /** Ask to switch the storage precision; nothing changes until `confirmPrecision`. */
+  requestPrecision(to: Precision) {
+    if ((to === 'float32') === this.highPrecision.peek().on) return;
+    if (to === 'float32') {
+      const support = this.engine.float32Storage;
+      if (!support.ok) { showToast(support.reason); return; }
+    }
+    this.precisionPrompt.value = to;
+  }
+
+  cancelPrecision() { this.precisionPrompt.value = null; }
+
+  confirmPrecision() {
+    const to = this.precisionPrompt.peek();
+    this.precisionPrompt.value = null;
+    if (!to) return;
+    const unsaved = this.canUndo.peek() || this.unsavedBeyondHistory.peek();
+    const res = this.engine.setPrecision(to);
+    if (res.ok) {
+      this.unsavedBeyondHistory.value = unsaved;
+      this.highPrecision.value = { on: to === 'float32' };
+      showToast(to === 'float32' ? 'High precision is on. Undo history cleared.' : 'High precision is off. Undo history cleared.');
+    } else {
+      showToast(`Could not switch: ${res.reason} Your painting is unchanged.`);
+    }
   }
 
   setParams(p: Partial<Params>) { this.params.value = { ...this.params.value, ...p }; }
@@ -266,6 +305,9 @@ export class AppStore {
   jumpTo(index: number) { this.engine.jumpTo(index); }
   dry() { this.engine.fix(); }
 
+  /** The painting has just been written to a project file. */
+  markSaved() { this.unsavedBeyondHistory.value = false; }
+
   /** Replace the painting with a saved project. */
   async openProject(data: ProjectData): Promise<void> {
     for (const p of this.panelTools.values()) p.tool.stop();
@@ -308,6 +350,7 @@ export class AppStore {
     }
     this.chooseBrush(brush ?? this.builtIn[0]);
     this.confirmClear.value = false;
+    this.unsavedBeyondHistory.value = false;
     this.closePopovers();
   }
 

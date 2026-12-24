@@ -3,6 +3,7 @@ import { GL, type DoubleTarget, type Format, type Program, type Rect, type Targe
 import { planSteps, SIM_STEP } from './fixedStep';
 import { History, type StepInfo, type StepKind } from './history';
 import { DEFAULT_PAPER, linearRGB, PAPERS, type PaperPreset } from './papers';
+import { probeFloat32, storageFormats, type Precision, type Support } from './precision';
 import * as S from './shaders';
 import { pigmentFromHex, type Pigment } from './spectral';
 
@@ -104,9 +105,6 @@ interface StepMeta {
 }
 const STROKE_LABEL: Record<Tool, string> = { brush: 'Brush stroke', water: 'Water', pen: 'Pen', lift: 'Lift' };
 
-const HALF_FLOAT_RG: Format = { internal: WebGL2RenderingContext.RG16F, format: WebGL2RenderingContext.RG, type: WebGL2RenderingContext.HALF_FLOAT };
-const HALF_FLOAT_R: Format = { internal: WebGL2RenderingContext.R16F, format: WebGL2RenderingContext.RED, type: WebGL2RenderingContext.HALF_FLOAT };
-const HALF_FLOAT_RGBA: Format = { internal: WebGL2RenderingContext.RGBA16F, format: WebGL2RenderingContext.RGBA, type: WebGL2RenderingContext.HALF_FLOAT };
 const RGBA8: Format = { internal: WebGL2RenderingContext.RGBA8, format: WebGL2RenderingContext.RGBA, type: WebGL2RenderingContext.UNSIGNED_BYTE };
 const FLOAT_RG: Format = { internal: WebGL2RenderingContext.RG32F, format: WebGL2RenderingContext.RG, type: WebGL2RenderingContext.FLOAT };
 const FILL_WATER_LEAD = 10;    // px the water runs ahead of the pigment in a bucket fill
@@ -197,6 +195,8 @@ export class WatercolorEngine {
   private maskPixels = new Uint8Array(0);
   private maskCounter = 0;
   private history!: History;
+  private storage: Precision = 'half';
+  private float32Support: Support | null = null;
 
   // simulation bookkeeping
   private active: Rect | null = null;          // document texels the sim must process
@@ -226,8 +226,12 @@ export class WatercolorEngine {
   private force = { value: 0, t: -Infinity };
   private disposers: (() => void)[] = [];
 
-  /** `size` is the sheet in texels; omitted, the sheet follows the window ("screen"). */
-  constructor(private canvas: HTMLCanvasElement, private cursor: HTMLElement | null, private callbacks: EngineCallbacks = {}, size?: [number, number] | null) {
+  /**
+   * `size` is the sheet in texels; omitted, the sheet follows the window ("screen"). `precision` is
+   * how the simulation stores its state; if the GPU cannot honour 'float32' the engine starts in
+   * 'half' and `precisionFallback` says why.
+   */
+  constructor(private canvas: HTMLCanvasElement, private cursor: HTMLElement | null, private callbacks: EngineCallbacks = {}, size?: [number, number] | null, precision: Precision = 'half') {
     const gl = canvas.getContext('webgl2', {
       alpha: false, depth: false, stencil: false, antialias: false, preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
@@ -261,9 +265,30 @@ export class WatercolorEngine {
       display: this.g.program(S.displayFS),
     };
     this.fitCanvas();
-    this.createDocument(size ?? this.screenSize);
+    if (precision === 'float32') this.startInFloat32(size ?? this.screenSize);
+    else this.createDocument(size ?? this.screenSize);
     this.attachInput();
     this.schedule();
+  }
+
+  /** Why a 'float32' start fell back to 'half', if it did. */
+  precisionFallback: string | null = null;
+
+  private startInFloat32(size: [number, number]) {
+    const support = this.float32Storage;
+    if (support.ok) {
+      this.storage = 'float32';
+      try {
+        this.createDocument(size);
+        this.checkAllocation();
+        return;
+      } catch (e) {
+        this.precisionFallback = `${e instanceof Error ? e.message : 'The allocation failed.'}`;
+        this.storage = 'half';
+        this.g.disposeTargets();
+      }
+    } else this.precisionFallback = support.reason;
+    this.createDocument(size);
   }
 
   /* ------------------------------------------------------------------ setup */
@@ -317,22 +342,24 @@ export class WatercolorEngine {
     const { gl, g } = this;
     const ar = this.dw / this.dh;
     const sim = ar > 1 ? { w: Math.round(SIM_BASE * ar), h: SIM_BASE } : { w: SIM_BASE, h: Math.round(SIM_BASE / ar) };
-    this.velocity = g.double(sim.w, sim.h, [HALF_FLOAT_RG], gl.LINEAR);
-    this.pressure = g.double(sim.w, sim.h, [HALF_FLOAT_R], gl.NEAREST);
-    this.divergence = g.target(sim.w, sim.h, [HALF_FLOAT_R], gl.NEAREST);
-    this.curl = g.target(sim.w, sim.h, [HALF_FLOAT_R], gl.NEAREST);
-    this.ink = g.double(this.dw, this.dh, [HALF_FLOAT_RGBA, HALF_FLOAT_RGBA], gl.LINEAR);
-    this.fixed = g.target(this.dw, this.dh, [HALF_FLOAT_RGBA, HALF_FLOAT_RGBA], gl.LINEAR);
-    this.wet = g.double(this.dw, this.dh, [HALF_FLOAT_R], gl.LINEAR);
+    const f = storageFormats(this.storage);
+    this.velocity = g.double(sim.w, sim.h, [f.rg], gl.LINEAR);
+    this.pressure = g.double(sim.w, sim.h, [f.r], gl.NEAREST);
+    this.divergence = g.target(sim.w, sim.h, [f.r], gl.NEAREST);
+    this.curl = g.target(sim.w, sim.h, [f.r], gl.NEAREST);
+    this.ink = g.double(this.dw, this.dh, [f.rgba, f.rgba], gl.LINEAR);
+    this.fixed = g.target(this.dw, this.dh, [f.rgba, f.rgba], gl.LINEAR);
+    this.wet = g.double(this.dw, this.dh, [f.r], gl.LINEAR);
     this.paper = g.target(this.dw, this.dh, [RGBA8], gl.LINEAR);
     this.wetMask = g.target(Math.ceil(this.dw / MASK_BLOCK), Math.ceil(this.dh / MASK_BLOCK), [RGBA8], gl.NEAREST);
     this.maskPixels = new Uint8Array(this.wetMask.w * this.wetMask.h * 4);
   }
 
   private allocateHistory() {
+    const f = storageFormats(this.storage);
     this.history = new History(this.g, this.dw, this.dh, [
-      { formats: [HALF_FLOAT_RGBA, HALF_FLOAT_RGBA, HALF_FLOAT_R], documents: 2 }, // mobile pigment + water
-      { formats: [HALF_FLOAT_RGBA, HALF_FLOAT_RGBA], documents: 1 },               // fixed pigment
+      { formats: [f.rgba, f.rgba, f.r], documents: 2 }, // mobile pigment + water
+      { formats: [f.rgba, f.rgba], documents: 1 },      // fixed pigment
     ]);
   }
 
@@ -427,6 +454,69 @@ export class WatercolorEngine {
     this.schedule();
   }
 
+  /* ------------------------------------------------------------ precision */
+
+  /** How the simulation stores its state now. */
+  get precision(): Precision { return this.storage; }
+
+  /** Whether this GPU can hold the simulation in 32-bit floats (found out once, by trying). */
+  get float32Storage(): Support {
+    return (this.float32Support ??= probeFloat32(this.gl));
+  }
+
+  /** Throws if the GPU reported an error (out of memory, a lost context) since the last check. */
+  private checkAllocation() {
+    const { gl } = this;
+    if (gl.isContextLost()) throw new Error('The graphics context was lost.');
+    const err = gl.getError();
+    if (err === gl.NO_ERROR) return;
+    while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
+    throw new Error(err === gl.OUT_OF_MEMORY ? 'The GPU ran out of memory.' : `The GPU reported an error (0x${err.toString(16)}).`);
+  }
+
+  /**
+   * Re-create the simulation's state in `precision`, keeping the painting (the layers go through the
+   * CPU as half floats: exact into 32-bit, rounded to nearest out of it) and clearing the undo
+   * history. If the GPU refuses, the old precision is rebuilt from the same copy and the reason
+   * is returned: the painting is never left blank.
+   */
+  setPrecision(precision: Precision): Support {
+    if (precision === this.storage) return { ok: true };
+    if (precision === 'float32') {
+      const support = this.float32Storage;
+      if (!support.ok) return support;
+    }
+    this.stroke = null;
+    this.dropFill();
+    this.queue = [];
+    let whole: WholeDoc;
+    try { whole = this.captureWhole(); } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : 'The painting could not be read back.' };
+    }
+    const previous = this.storage;
+    const rebuild = (to: Precision) => {
+      this.storage = to;
+      this.g.disposeTargets();
+      while (this.gl.getError() !== this.gl.NO_ERROR) { /* drain stale errors so only this allocation's are seen */ }
+      this.allocateTargets();
+      this.allocateHistory();
+      this.drawPaper(this.paper, this.paperOrigin, this.paperScale);
+      this.everPainted = null;
+      this.uploadWhole(whole);
+      this.checkAllocation();
+    };
+    let result: Support = { ok: true };
+    try { rebuild(precision); } catch (e) {
+      result = { ok: false, reason: e instanceof Error ? e.message : 'The switch failed.' };
+      rebuild(previous);
+    }
+    this.dirty = null;
+    this.dirtyAll = true;
+    this.notifyHistory();
+    this.schedule();
+    return result;
+  }
+
   /* ------------------------------------------------- whole-document state */
 
   /** The paint layers, cropped to where anything was ever painted. */
@@ -450,7 +540,8 @@ export class WatercolorEngine {
     if (!r) return;
     const { gl, g } = this;
     const w = r.x1 - r.x0, h = r.y1 - r.y0;
-    const up = (tex: WebGLTexture, format: number, data: Uint16Array) => g.uploadHalf(tex, r.x0, r.y0, w, h, format, data);
+    const float32 = this.storage === 'float32';
+    const up = (tex: WebGLTexture, format: number, data: Uint16Array) => g.uploadHalf(tex, r.x0, r.y0, w, h, format, data, float32);
     for (const t of [this.ink.read, this.ink.write]) { up(t.tex[0], gl.RGBA, whole.layers.inkA); up(t.tex[1], gl.RGBA, whole.layers.inkB); }
     up(this.fixed.tex[0], gl.RGBA, whole.layers.fixedA);
     up(this.fixed.tex[1], gl.RGBA, whole.layers.fixedB);
@@ -819,7 +910,7 @@ export class WatercolorEngine {
   /** Generate a paper into `t`: `offset` places it on the sheet (texels), `scale` is paper units per texel. */
   private drawPaper(t: Target, offset: [number, number], scale: number, preset = this.paperPreset) {
     const { gl, g } = this;
-    const field = g.target(t.w, t.h, [HALF_FLOAT_RGBA], gl.NEAREST);
+    const field = g.target(t.w, t.h, [storageFormats('half').rgba], gl.NEAREST);
     const f = this.programs.paperField;
     f.bind();
     gl.uniform2f(f.u.uRes, t.w, t.h);

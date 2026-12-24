@@ -1,6 +1,6 @@
 // Minimal WebGL2 plumbing: full-screen-triangle programs and (multi-)render targets.
 
-import { f32ToF16 } from './half';
+import { f16ToF32, f32ToF16 } from './half';
 
 export const QUAD_VS = `#version 300 es
 precision highp float;
@@ -100,7 +100,12 @@ export class GL {
     });
     gl.drawBuffers(formats.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`framebuffer incomplete: 0x${status.toString(16)}`);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fbo);
+      tex.forEach(t => gl.deleteTexture(t));
+      throw new Error(`framebuffer incomplete: 0x${status.toString(16)}`);
+    }
     for (const t of tex) {
       const v = gl.createFramebuffer()!;
       gl.bindFramebuffer(gl.FRAMEBUFFER, v);
@@ -237,15 +242,30 @@ export class GL {
     return out;
   }
 
-  /** Upload half floats into a texStorage2D texture at (x, y); `format` is RGBA or RED to match it. */
-  uploadHalf(tex: WebGLTexture, x: number, y: number, w: number, h: number, format: number, data: Uint16Array) {
+  /**
+   * Upload half floats into a texStorage2D texture at (x, y); `format` is RGBA or RED to match it.
+   * A 32-bit texture (`float32`) takes them widened to floats, a band of rows at a time.
+   */
+  uploadHalf(tex: WebGLTexture, x: number, y: number, w: number, h: number, format: number, data: Uint16Array, float32 = false) {
     const { gl } = this;
     if (w <= 0 || h <= 0) return;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, format, gl.HALF_FLOAT, data);
+    if (!float32) {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, format, gl.HALF_FLOAT, data);
+      return;
+    }
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    const channels = format === gl.RGBA ? 4 : 1;
+    const rows = Math.max(1, Math.floor((4 * 1024 * 1024) / (w * channels)));
+    const band = new Float32Array(w * rows * channels);
+    for (let r = 0; r < h; r += rows) {
+      const n = Math.min(rows, h - r);
+      f16ToF32(data.subarray(r * w * channels, (r + n) * w * channels), band, n * w * channels);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y + r, w, n, format, gl.FLOAT, band.subarray(0, n * w * channels));
+    }
   }
 
   /** Free one target now (a scratch target that should not live until disposeTargets). */

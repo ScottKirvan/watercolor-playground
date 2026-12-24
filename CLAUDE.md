@@ -10,6 +10,16 @@ The fork adds an installable, offline-capable PWA layer, tests, CI and release t
 
 - `src/engine/` — simulation, renderer, brushes, papers, spectral colour, undo history.
   `Engine.ts` is large and due to be split (see `notes/dev/initial-code-review.md`).
+- `src/engine/precision.ts` — the experimental "High precision" storage mode (off by default):
+  `storageFormats()` picks 16-bit or 32-bit layer formats, `probeFloat32()` tests the GPU
+  (extensions incl. `OES_texture_float_linear`, a real 32-bit render/readback), `storageBytes()`
+  estimates memory. `WatercolorEngine.setPrecision()` switches live: layers go through the CPU as
+  half floats (`WholeDoc`, also the project format), targets and history are rebuilt, undo is
+  cleared, and on any failure the old precision is rebuilt from the same copy. The user-facing
+  switch, its confirmation (`PrecisionDialog`) and its persistence (`watercolor.highPrecision`)
+  live in `AppStore`. Its e2e spec (`tests/e2e/high-precision.spec.ts`) brings its own
+  `--use-angle=swiftshader` flags because the shared config's `--use-gl=swiftshader` can give a
+  dead GL context.
 - `src/app/` — app state (`store.ts`), tool registry (`registry.ts`), keyboard, PWA updates.
 - `src/text/`, `src/shapes/`, `src/fill/`, `src/draw/`, `src/reference/`, `src/export/`,
   `src/project/`, `src/hand/` — feature tools; `src/components/` and `src/ui/` for UI.

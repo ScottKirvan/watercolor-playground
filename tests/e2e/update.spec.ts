@@ -2,6 +2,9 @@ import { expect, test, type Page } from '@playwright/test';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+// the shared config's --use-gl=swiftshader gives a dead WebGL context on some machines; the precision switch below needs a live one
+test.use({ launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] } });
+
 const swFile = join(process.cwd(), 'dist', 'sw.js');
 let originalSw = '';
 
@@ -78,5 +81,19 @@ test('given a new version, when the user chooses Not now, then the notice closes
   await expect(notice).toBeVisible();
   await notice.getByRole('button', { name: 'Not now' }).click();
   await expect(notice).toBeHidden();
+  await stayedOnSamePage(page);
+});
+
+test('given a new version and a painting whose undo history a precision switch cleared, when the user updates, then they are still offered to save', async ({ page }) => {
+  await visitAndWaitForNewVersion(page);
+  await paintAStroke(page);
+  await page.locator('button[title="Brush & water settings"]').click();
+  await page.locator('.seg[aria-label="High precision"]').getByRole('radio', { name: 'On' }).click();
+  await page.getByRole('dialog', { name: 'Switch on high precision?' }).getByRole('button', { name: 'Accept' }).click();
+  // the switch only reads On if the GPU really stored and read back 32-bit values
+  await expect(page.locator('.seg[aria-label="High precision"] [aria-checked="true"]')).toHaveText('On');
+  await expect(page.getByRole('button', { name: /^undo/i })).toBeDisabled();
+  await page.getByRole('dialog', { name: 'App update' }).getByRole('button', { name: 'Update', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Unsaved painting' })).toBeVisible();
   await stayedOnSamePage(page);
 });
