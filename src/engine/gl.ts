@@ -77,6 +77,37 @@ export class GL {
     return new GraphicsError('other', err === gl.NO_ERROR ? otherwise : `${otherwise} (GPU error 0x${err.toString(16)})`);
   }
 
+  /** Throws if the GPU reported an error (out of memory, a lost context) since the last check, and clears it. */
+  check() {
+    const { gl } = this;
+    if (gl.isContextLost()) throw new GraphicsError('context-lost', 'The graphics context was lost.');
+    const err = gl.getError();
+    if (err === gl.NO_ERROR) return;
+    while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
+    throw err === gl.OUT_OF_MEMORY
+      ? new GraphicsError('out-of-memory', 'The GPU ran out of memory.')
+      : new GraphicsError('other', `The GPU reported an error (0x${err.toString(16)}).`);
+  }
+
+  /**
+   * Run `build`, which creates targets. If it throws, or the GPU reports an error such as running out
+   * of memory (which WebGL does not throw for), every target it made is freed and the error is thrown,
+   * so a failed build leaves nothing behind and the caller can keep what it had.
+   */
+  guard<T>(build: () => T): T {
+    const { gl } = this;
+    const before = new Set(this.resources.keys());
+    while (gl.getError() !== gl.NO_ERROR) { /* drain stale errors so only this build's are seen */ }
+    try {
+      const made = build();
+      this.check();
+      return made;
+    } catch (e) {
+      for (const t of [...this.resources.keys()]) if (!before.has(t)) this.disposeTarget(t);
+      throw e;
+    }
+  }
+
   program(fs: string): Program {
     const { gl } = this;
     const p = gl.createProgram()!;

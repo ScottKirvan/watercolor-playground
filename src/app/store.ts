@@ -414,7 +414,10 @@ export class AppStore {
   setPaperSize(choice: PaperSizeChoice) {
     const [w, h] = choice.preset === 'screen' ? this.engine.screenSize : clampDocSize(choice.w, choice.h, this.engine.maxSide);
     for (const p of this.panelTools.values()) p.tool.stop();
-    this.engine.resizeDocument(w, h);
+    try { this.engine.resizeDocument(w, h); } catch (e) {
+      showToast(`Could not resize the sheet: ${e instanceof Error ? e.message : 'the GPU refused.'} Your painting is unchanged.`, 5000);
+      return;
+    }
     this.reference.syncRect();
     this.paperSize.value = { preset: choice.preset, w, h };
   }

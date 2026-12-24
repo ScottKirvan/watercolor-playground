@@ -1,6 +1,7 @@
 import { signal } from '@preact/signals';
 import type { AppStore } from '../app/store';
 import { showToast } from '../app/toast';
+import { GraphicsError } from '../engine/errors';
 import { downloadBlob, formatBytes, stampedName } from '../export/download';
 import { storedTip } from '../ui/customBrushes';
 import { FORMAT_VERSION, PROJECT_EXT, readProject, writeProject, type ProjectData } from './format';
@@ -97,7 +98,7 @@ export class ProjectStore {
       showToast(`Opened ${file.name}`);
       return true;
     } catch (e) {
-      showToast(e instanceof Error ? e.message : 'Could not open that project');
+      showToast(e instanceof GraphicsError ? `Could not open that project: ${e.message} Your current painting is unchanged.` : e instanceof Error ? e.message : 'Could not open that project', 5000);
       return false;
     } finally {
       this.busy.value = null;

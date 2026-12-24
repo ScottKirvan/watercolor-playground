@@ -1,32 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GraphicsError } from './errors';
 import { GL } from './gl';
-
-interface Fake { lost?: boolean; compiled?: boolean; log?: string; error?: number; incomplete?: boolean }
-
-function fakeGl(o: Fake = {}) {
-  let pending = o.error ?? 0;
-  let deleted = 0;
-  const gl = {
-    NO_ERROR: 0, OUT_OF_MEMORY: 0x505, COMPILE_STATUS: 1, LINK_STATUS: 2, VERTEX_SHADER: 3, FRAGMENT_SHADER: 4,
-    ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, FRAMEBUFFER: 8, FRAMEBUFFER_COMPLETE: 9, TEXTURE_2D: 10,
-    COLOR_ATTACHMENT0: 11, CLAMP_TO_EDGE: 12, TEXTURE_MIN_FILTER: 13, TEXTURE_MAG_FILTER: 14, TEXTURE_WRAP_S: 15, TEXTURE_WRAP_T: 16,
-    COLOR_BUFFER_BIT: 17, SCISSOR_TEST: 18,
-    isContextLost: () => o.lost ?? false,
-    getError: () => { const e = pending; pending = 0; return e; },
-    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {},
-    getShaderParameter: () => o.compiled ?? true,
-    getShaderInfoLog: () => o.log ?? '',
-    createVertexArray: () => ({}), bindVertexArray: () => {}, createBuffer: () => ({}), bindBuffer: () => {},
-    bufferData: () => {}, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
-    createFramebuffer: () => ({}), createTexture: () => ({}), bindFramebuffer: () => {}, bindTexture: () => {},
-    texParameteri: () => {}, texStorage2D: () => {}, framebufferTexture2D: () => {}, drawBuffers: () => {},
-    checkFramebufferStatus: () => (o.incomplete ? 0x8cd6 : 9),
-    deleteFramebuffer: () => { deleted++; }, deleteTexture: () => { deleted++; },
-    clearColor: () => {}, clear: () => {}, disable: () => {}, enable: () => {}, scissor: () => {},
-  };
-  return { gl: gl as unknown as WebGL2RenderingContext, deleted: () => deleted };
-}
+import { fakeGl } from './testing/fakeGl';
 
 const format = { internal: 1, format: 2, type: 3 };
 
@@ -49,15 +24,65 @@ describe('GL error reporting', () => {
   });
 
   it('given a target whose framebuffer is incomplete after an out-of-memory error, then the error is out-of-memory and nothing leaks', () => {
-    const f = fakeGl({ incomplete: true, error: 0x505 });
+    const f = fakeGl();
     const g = new GL(f.gl);
+    const before = f.live();
+    f.state.incomplete = true;
+    f.state.error = 0x505;
     expect(() => g.target(8, 8, [format], 0)).toThrowError(expect.objectContaining({ kind: 'out-of-memory' }));
-    expect(f.deleted()).toBeGreaterThan(0);
+    expect(f.live()).toBe(before);
   });
 
   it('given a target whose framebuffer is incomplete for no known reason, then it is reported as such', () => {
-    const { gl } = fakeGl({ incomplete: true });
-    const g = new GL(gl);
+    const f = fakeGl();
+    const g = new GL(f.gl);
+    f.state.incomplete = true;
     expect(() => g.target(8, 8, [format], 0)).toThrowError(/framebuffer incomplete/);
+  });
+});
+
+describe('GL.guard', () => {
+  it('given every target is built, then they are all kept', () => {
+    const f = fakeGl();
+    const g = new GL(f.gl);
+    const before = f.live();
+    const made = g.guard(() => [g.target(8, 8, [format], 0), g.target(8, 8, [format], 0)]);
+    expect(made).toHaveLength(2);
+    expect(f.live()).toBeGreaterThan(before);
+  });
+
+  it('given a later target fails, then the earlier ones it built are freed and the earlier ones from before are not', () => {
+    const f = fakeGl();
+    const g = new GL(f.gl);
+    g.target(8, 8, [format], 0);
+    const before = f.live();
+    expect(() => g.guard(() => {
+      g.target(8, 8, [format], 0);
+      f.state.incomplete = true;
+      g.target(8, 8, [format], 0);
+    })).toThrow();
+    expect(f.live()).toBe(before);
+  });
+
+  it('given the GPU reports out of memory without anything throwing, then the targets built are freed and the error says so', () => {
+    const f = fakeGl();
+    const g = new GL(f.gl);
+    const before = f.live();
+    expect(() => g.guard(() => {
+      g.target(8, 8, [format], 0);
+      f.state.error = 0x505;
+    })).toThrowError(expect.objectContaining({ kind: 'out-of-memory' }));
+    expect(f.live()).toBe(before);
+  });
+
+  it('given the context is lost during the build, then the error says so and the targets are freed', () => {
+    const f = fakeGl();
+    const g = new GL(f.gl);
+    const before = f.live();
+    expect(() => g.guard(() => {
+      g.target(8, 8, [format], 0);
+      f.state.lost = true;
+    })).toThrowError(expect.objectContaining({ kind: 'context-lost' }));
+    expect(f.live()).toBe(before);
   });
 });
