@@ -1,5 +1,6 @@
 // Minimal WebGL2 plumbing: full-screen-triangle programs and (multi-)render targets.
 
+import { GraphicsError } from './errors';
 import { f16ToF32, f32ToF16 } from './half';
 
 export const QUAD_VS = `#version 300 es
@@ -55,14 +56,25 @@ export class GL {
 
   private compile(type: number, src: string): WebGLShader {
     const { gl } = this;
-    const s = gl.createShader(type)!;
+    const s = gl.createShader(type);
+    if (!s) throw this.failure('A shader could not be created.');
     gl.shaderSource(s, src);
     gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-      const numbered = src.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n');
-      throw new Error(`${gl.getShaderInfoLog(s)}\n${numbered}`);
+      if (gl.isContextLost()) throw this.failure('A shader could not be compiled.');
+      const stage = type === gl.VERTEX_SHADER ? 'vertex' : 'fragment';
+      throw new GraphicsError('shader', `A ${stage} shader failed to compile.`, gl.getShaderInfoLog(s) ?? '', src);
     }
     return s;
+  }
+
+  /** The error for a call that failed: a lost context or an out-of-memory error says so, anything else is `otherwise`. */
+  private failure(otherwise: string): GraphicsError {
+    const { gl } = this;
+    if (gl.isContextLost()) return new GraphicsError('context-lost', 'The graphics context was lost.');
+    const err = gl.getError();
+    if (err === gl.OUT_OF_MEMORY) return new GraphicsError('out-of-memory', 'The GPU ran out of memory.');
+    return new GraphicsError('other', err === gl.NO_ERROR ? otherwise : `${otherwise} (GPU error 0x${err.toString(16)})`);
   }
 
   program(fs: string): Program {
@@ -71,7 +83,10 @@ export class GL {
     gl.attachShader(p, this.vs);
     gl.attachShader(p, this.compile(gl.FRAGMENT_SHADER, fs));
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link failed');
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      if (gl.isContextLost()) throw this.failure('A shader program could not be linked.');
+      throw new GraphicsError('shader', 'A shader program failed to link.', gl.getProgramInfoLog(p) ?? '', fs);
+    }
     const u: Record<string, WebGLUniformLocation | null> = {};
     const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < n; i++) {
@@ -104,7 +119,7 @@ export class GL {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(fbo);
       tex.forEach(t => gl.deleteTexture(t));
-      throw new Error(`framebuffer incomplete: 0x${status.toString(16)}`);
+      throw this.failure(`framebuffer incomplete: 0x${status.toString(16)}`);
     }
     for (const t of tex) {
       const v = gl.createFramebuffer()!;

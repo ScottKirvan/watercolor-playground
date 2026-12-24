@@ -1,4 +1,5 @@
 import { BRUSH_PRESETS, buildBrush, type Brush } from './brushes';
+import { GraphicsError } from './errors';
 import { GL, type DoubleTarget, type Format, type Program, type Rect, type Target } from './gl';
 import { planSteps, SIM_STEP } from './fixedStep';
 import { History, type StepInfo, type StepKind } from './history';
@@ -105,8 +106,9 @@ interface StepMeta {
 }
 const STROKE_LABEL: Record<Tool, string> = { brush: 'Brush stroke', water: 'Water', pen: 'Pen', lift: 'Lift' };
 
-const RGBA8: Format = { internal: WebGL2RenderingContext.RGBA8, format: WebGL2RenderingContext.RGBA, type: WebGL2RenderingContext.UNSIGNED_BYTE };
-const FLOAT_RG: Format = { internal: WebGL2RenderingContext.RG32F, format: WebGL2RenderingContext.RG, type: WebGL2RenderingContext.FLOAT };
+// numeric, because a browser without WebGL2 has no WebGL2RenderingContext to read them from, and the app must still start far enough to say so
+const RGBA8: Format = { internal: 0x8058, format: 0x1908, type: 0x1401 };
+const FLOAT_RG: Format = { internal: 0x8230, format: 0x8227, type: 0x1406 };
 const FILL_WATER_LEAD = 10;    // px the water runs ahead of the pigment in a bucket fill
 const FILL_WIDTH = 24;         // px over which a bucket fill's front ramps up
 const FILL_JITTER = 3;         // px the paper grain roughens a bucket fill's front
@@ -236,9 +238,14 @@ export class WatercolorEngine {
       alpha: false, depth: false, stencil: false, antialias: false, preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
-    if (!gl) throw new Error('WebGL2 is not available in this browser.');
+    if (!gl) {
+      throw typeof WebGL2RenderingContext === 'undefined'
+        ? new GraphicsError('no-webgl2', 'WebGL2 is not available in this browser.')
+        : new GraphicsError('context-unavailable', 'The browser did not create a WebGL2 context.');
+    }
+    if (gl.isContextLost()) throw new GraphicsError('context-lost', 'The graphics context was lost.');
     if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float'))
-      throw new Error('This GPU cannot render to floating-point textures.');
+      throw new GraphicsError('no-float-targets', 'This GPU cannot render to floating-point textures.');
     this.gl = gl;
     this.g = new GL(gl);
     gl.disable(gl.BLEND);
@@ -264,9 +271,13 @@ export class WatercolorEngine {
       paperSwatch: this.g.program(S.paperSwatchFS),
       display: this.g.program(S.displayFS),
     };
+    while (gl.getError() !== gl.NO_ERROR) { /* drain stale errors so only the allocation's are seen */ }
     this.fitCanvas();
     if (precision === 'float32') this.startInFloat32(size ?? this.screenSize);
-    else this.createDocument(size ?? this.screenSize);
+    else {
+      this.createDocument(size ?? this.screenSize);
+      this.checkAllocation();
+    }
     this.attachInput();
     this.schedule();
   }
@@ -467,11 +478,13 @@ export class WatercolorEngine {
   /** Throws if the GPU reported an error (out of memory, a lost context) since the last check. */
   private checkAllocation() {
     const { gl } = this;
-    if (gl.isContextLost()) throw new Error('The graphics context was lost.');
+    if (gl.isContextLost()) throw new GraphicsError('context-lost', 'The graphics context was lost.');
     const err = gl.getError();
     if (err === gl.NO_ERROR) return;
     while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
-    throw new Error(err === gl.OUT_OF_MEMORY ? 'The GPU ran out of memory.' : `The GPU reported an error (0x${err.toString(16)}).`);
+    throw err === gl.OUT_OF_MEMORY
+      ? new GraphicsError('out-of-memory', 'The GPU ran out of memory.')
+      : new GraphicsError('other', `The GPU reported an error (0x${err.toString(16)}).`);
   }
 
   /**
