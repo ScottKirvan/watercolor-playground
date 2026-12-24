@@ -52,6 +52,7 @@ export class ProjectStore {
       const blob = await writeProject(data);
       downloadBlob(blob, stampedName(PROJECT_EXT));
       showToast(`Saved project · ${formatBytes(blob.size)}`);
+      this.app.markSaved();
       return true;
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Could not save the project');
