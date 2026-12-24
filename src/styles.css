@@ -475,3 +475,16 @@ body.space-pan .cursor, body.panning .cursor { opacity: 0 !important; }
 }
 .settings .hand-row .seg { flex: 1; }
 .settings .note { font-size: 10px; color: var(--ink-faint); line-height: 1.4; margin-top: -4px; }
+
+/* confirms a change that clears the undo history */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 9; display: flex; align-items: center; justify-content: center;
+  background: rgba(42, 42, 51, 0.28); padding: 16px;
+}
+.modal-backdrop[hidden] { display: none; }
+.precision-dialog { position: static; width: 360px; max-width: 100%; padding: 14px 16px 10px; display: flex; flex-direction: column; gap: 8px; }
+.precision-dialog h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
+.precision-dialog p { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink); }
+.precision-dialog .row { display: flex; gap: 4px; justify-content: flex-end; }
+.precision-dialog button { flex-direction: row; gap: 6px; padding: 8px 12px; }
+.precision-dialog button span { display: inline; }
