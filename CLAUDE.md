@@ -20,6 +20,9 @@ The fork adds an installable, offline-capable PWA layer, tests, CI and release t
   live in `AppStore`. Its e2e spec (`tests/e2e/high-precision.spec.ts`) brings its own
   `--use-angle=swiftshader` flags because the shared config's `--use-gl=swiftshader` can give a
   dead GL context.
+  Every fragment shader in `src/engine/shaders.ts` must start from the shared `HEADER`: it
+  raises `int` and `sampler2D` to `highp` (GLSL ES defaults are `mediump int`, possibly 16-bit,
+  and `lowp` samplers), and `shaders.test.ts` fails any `*FS` export that lacks it.
 - `src/app/` — app state (`store.ts`), tool registry (`registry.ts`), keyboard, PWA updates.
 - `src/text/`, `src/shapes/`, `src/fill/`, `src/draw/`, `src/reference/`, `src/export/`,
   `src/project/`, `src/hand/` — feature tools; `src/components/` and `src/ui/` for UI.
