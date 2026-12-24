@@ -375,9 +375,38 @@ export class WatercolorEngine {
   }
 
   /** The targets that hold the sheet (not the sim grids, not the history atlases). */
-  private docTargets(): Target[] {
-    return [this.velocity.read, this.velocity.write, this.pressure.read, this.pressure.write, this.divergence, this.curl,
-      this.ink.read, this.ink.write, this.fixed, this.wet.read, this.wet.write, this.paper, this.wetMask];
+  private docTargets(): Target[] { return this.sheetTargets(this.takeSheet()); }
+
+  /** Everything `allocateTargets` assigns: the sheet's size and its targets. */
+  private takeSheet() {
+    const { dw, dh, velocity, pressure, divergence, curl, ink, fixed, wet, paper, wetMask, maskPixels } = this;
+    return { dw, dh, velocity, pressure, divergence, curl, ink, fixed, wet, paper, wetMask, maskPixels };
+  }
+
+  private sheetTargets(s: ReturnType<WatercolorEngine['takeSheet']>): Target[] {
+    return [s.velocity.read, s.velocity.write, s.pressure.read, s.pressure.write, s.divergence, s.curl,
+      s.ink.read, s.ink.write, s.fixed, s.wet.read, s.wet.write, s.paper, s.wetMask];
+  }
+
+  /**
+   * Install new blank targets for a `w`×`h` sheet and return the sheet they replaced, whose targets
+   * the caller frees (or, if its next step fails, puts back with `putBackSheet`). If the GPU refuses,
+   * nothing is left allocated and the engine still has the sheet it had.
+   */
+  private allocateSheet(w: number, h: number) {
+    const old = this.takeSheet();
+    this.dw = w; this.dh = h;
+    try { this.g.guard(() => this.allocateTargets()); } catch (e) {
+      Object.assign(this, old);
+      throw e;
+    }
+    return old;
+  }
+
+  /** Free the sheet now installed and reinstall `old` (from `allocateSheet`). */
+  private putBackSheet(old: ReturnType<WatercolorEngine['takeSheet']>) {
+    this.docTargets().forEach(t => this.g.disposeTarget(t));
+    Object.assign(this, old);
   }
 
   /** (Re)create a blank `w`×`h` sheet. Discards the painting. */
@@ -416,22 +445,25 @@ export class WatercolorEngine {
    * Change the sheet to `w`×`h` texels, keeping the painting at its size and centred:
    * a bigger sheet adds blank paper around it, a smaller one crops it. The paper grain
    * stays registered under the paint. The change is one undo step; the steps before it
-   * are forgotten (their undo tiles belong to the old sheet).
+   * are forgotten (their undo tiles belong to the old sheet). If the GPU cannot allocate the
+   * new sheet this throws and the engine keeps the sheet, painting and undo history it had.
    */
   resizeDocument(w: number, h: number) {
     [w, h] = clampDocSize(w, h, this.maxSide);
     const ow = this.dw, oh = this.dh;
     if (w === ow && h === oh) return;
-    this.stroke = null;
-    this.dropFill();
-    this.queue = [];
     const { g } = this;
     const ox = Math.round((w - ow) / 2), oy = Math.round((h - oh) / 2);
     const meta: StepMeta = { ...this.currentMeta(), whole: this.captureWhole(), paperOrigin: [...this.paperOrigin] };
-    const old = { targets: this.docTargets(), ink: this.ink.read, fixed: this.fixed, wet: this.wet.read };
-    this.dw = w; this.dh = h;
-    this.allocateTargets();
-    this.history.beginBoundary({ kind: 'resize', label: `Resize ${w} × ${h}` }, meta, w, h);
+    const prev = this.allocateSheet(w, h);
+    try { this.history.beginBoundary({ kind: 'resize', label: `Resize ${w} × ${h}` }, meta, w, h); } catch (e) {
+      this.putBackSheet(prev);
+      throw e;
+    }
+    this.stroke = null;
+    this.dropFill();
+    this.queue = [];
+    const old = { targets: this.sheetTargets(prev), ink: prev.ink.read, fixed: prev.fixed, wet: prev.wet.read };
 
     // the overlap of the old sheet (shifted by ox, oy) and the new one
     const sx = Math.max(0, -ox), sy = Math.max(0, -oy), dx = Math.max(0, ox), dy = Math.max(0, oy);
@@ -476,16 +508,7 @@ export class WatercolorEngine {
   }
 
   /** Throws if the GPU reported an error (out of memory, a lost context) since the last check. */
-  private checkAllocation() {
-    const { gl } = this;
-    if (gl.isContextLost()) throw new GraphicsError('context-lost', 'The graphics context was lost.');
-    const err = gl.getError();
-    if (err === gl.NO_ERROR) return;
-    while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
-    throw err === gl.OUT_OF_MEMORY
-      ? new GraphicsError('out-of-memory', 'The GPU ran out of memory.')
-      : new GraphicsError('other', `The GPU reported an error (0x${err.toString(16)}).`);
-  }
+  private checkAllocation() { this.g.check(); }
 
   /**
    * Re-create the simulation's state in `precision`, keeping the painting (the layers go through the
@@ -624,18 +647,58 @@ export class WatercolorEngine {
     };
   }
 
-  /** Replace the painting with a saved one. History starts afresh. */
+  /**
+   * Give the engine a blank `w`×`h` sheet and a fresh undo history in place of the ones it has.
+   * If the GPU refuses, this throws and the painting is still there. The new and old sheets are
+   * first allocated side by side, which keeps the undo history on failure; when that does not fit,
+   * the old painting is copied to the CPU, freed, and rebuilt from the copy if the new sheet
+   * cannot be allocated either (the undo history is then lost, but never the painting).
+   */
+  private replaceSheet(w: number, h: number) {
+    const side = () => {
+      const prev = this.allocateSheet(w, h);
+      const prevHistory = this.history;
+      try { this.g.guard(() => this.allocateHistory()); } catch (e) {
+        this.putBackSheet(prev);
+        this.history = prevHistory;
+        throw e;
+      }
+      this.sheetTargets(prev).forEach(t => this.g.disposeTarget(t));
+      prevHistory.dispose();
+    };
+    try { side(); return; } catch (e) {
+      let whole: WholeDoc;
+      try { whole = this.captureWhole(); } catch { throw e; }
+      const [ow, oh] = [this.dw, this.dh];
+      this.docTargets().forEach(t => this.g.disposeTarget(t));
+      this.history.dispose();
+      const build = (bw: number, bh: number) => this.g.guard(() => {
+        this.dw = bw; this.dh = bh;
+        this.allocateTargets();
+        this.allocateHistory();
+      });
+      try { build(w, h); } catch (second) {
+        build(ow, oh);
+        this.drawPaper(this.paper, this.paperOrigin, this.paperScale);
+        this.everPainted = null;
+        this.uploadWhole(whole);
+        this.dirty = null;
+        this.dirtyAll = true;
+        this.notifyHistory();
+        throw second;
+      }
+    }
+  }
+
+  /** Replace the painting with a saved one. History starts afresh. If the GPU cannot hold it this throws and the current painting is kept. */
   restore(s: DocumentSnapshot) {
     const [w, h] = clampDocSize(s.whole.w, s.whole.h, this.maxSide);
     if (w !== s.whole.w || h !== s.whole.h) throw new Error(`This sheet (${s.whole.w} × ${s.whole.h}) is too large for this GPU.`);
+    this.replaceSheet(w, h);
     this.stroke = null;
     this.dropFill();
     this.queue = [];
     if (this.ref) { this.gl.deleteTexture(this.ref.tex); this.ref = null; }
-    this.g.disposeTargets();
-    this.dw = w; this.dh = h;
-    this.allocateTargets();
-    this.allocateHistory();
     this.resetPaintState();
 
     this.paperPreset = PAPERS.find(p => p.id === s.paper.id) ?? DEFAULT_PAPER;

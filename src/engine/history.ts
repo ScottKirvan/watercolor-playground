@@ -68,11 +68,18 @@ export class History {
     this.allocate();
   }
 
-  private allocate() {
-    this.tilesX = Math.ceil(this.w / TILE);
-    this.tilesY = Math.ceil(this.h / TILE);
-    const tiles = this.tilesX * this.tilesY;
-    this.pools = this.groups.map(gr => new Pool(this.g, Math.ceil(tiles * gr.documents), gr.formats));
+  private allocate() { this.install(this.g.guard(() => this.build(this.w, this.h))); }
+
+  private build(w: number, h: number) {
+    const tilesX = Math.ceil(w / TILE), tilesY = Math.ceil(h / TILE);
+    const tiles = tilesX * tilesY;
+    return { tilesX, tilesY, pools: this.groups.map(gr => new Pool(this.g, Math.ceil(tiles * gr.documents), gr.formats)) };
+  }
+
+  private install(b: { tilesX: number; tilesY: number; pools: Pool[] }) {
+    this.tilesX = b.tilesX;
+    this.tilesY = b.tilesY;
+    this.pools = b.pools;
   }
 
   get canUndo() { return this.steps.length > 0; }
@@ -106,20 +113,21 @@ export class History {
    * so they are forgotten; the step itself keeps the old document in `meta`.
    */
   beginBoundary(info: StepInfo, meta: unknown, w: number, h: number) {
+    this.resize(w, h);   // first, so a refused allocation changes nothing
     this.clearRedo();
     for (const s of this.steps) this.release(s);
     this.steps = [{ ...info, tiles: [], meta, boundary: true }];
     this.recording = true;
-    this.resize(w, h);
   }
 
-  /** Re-create the tile pools for a `w`×`h` sheet (after a boundary step was crossed). */
+  /** Re-create the tile pools for a `w`×`h` sheet (after a boundary step was crossed). If the GPU refuses, nothing changes. */
   resize(w: number, h: number) {
+    const next = this.g.guard(() => this.build(w, h));
     for (const s of this.steps) { this.release(s); s.tiles = []; }
     for (const s of this.redoSteps) { this.release(s); s.tiles = []; }
     this.dispose();
     this.w = w; this.h = h;
-    this.allocate();
+    this.install(next);
     for (const s of [...this.steps, ...this.redoSteps]) if (!s.boundary) s.tiles = this.pools.map(() => new Map());
   }
 
