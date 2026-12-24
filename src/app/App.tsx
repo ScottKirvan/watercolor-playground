@@ -4,7 +4,7 @@ import { ActionBar } from '../components/ActionBar';
 import { BrushLibrary } from '../components/BrushLibrary';
 import { HandOverlay } from '../components/HandOverlay';
 import { HistoryPanel } from '../components/HistoryPanel';
-import { DropChoice, FillChoice, Ghost, PrecisionDialog, Toast } from '../components/Overlays';
+import { DropChoice, FillChoice, Ghost, GraphicsDialog, PrecisionDialog, Toast } from '../components/Overlays';
 import { Palette } from '../components/Palette';
 import { Paper } from '../components/Paper';
 import { PaperPanel } from '../components/PaperPanel';
@@ -53,6 +53,7 @@ function Chrome() {
     <DropChoice />
     <FillChoice />
     <PrecisionDialog />
+    <GraphicsDialog />
     <UpdatePrompt />
     <OpenProjectPrompt />
     <HandOverlay />

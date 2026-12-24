@@ -1,6 +1,6 @@
 import { computed, effect, signal } from '@preact/signals';
 import { BRUSH_PRESETS, buildBrush, type Brush } from '../engine/brushes';
-import { clampDocSize, DEFAULT_PARAMS, MAX_ZOOM, MIN_ZOOM, WatercolorEngine, type DocState, type DocumentSnapshot, type Params, type Tool } from '../engine/Engine';
+import { clampDocSize, DEFAULT_PARAMS, MAX_ZOOM, MIN_ZOOM, WatercolorEngine, type DocState, type DocumentSnapshot, type Params, type RecoveryOutcome, type Tool } from '../engine/Engine';
 import type { StepInfo } from '../engine/history';
 import type { Precision } from '../engine/precision';
 import { DEFAULT_PAPER, PAPER_SIZES, PAPERS, type PaperPreset } from '../engine/papers';
@@ -17,6 +17,7 @@ import { isSvgFile } from '../shapes/svgImport';
 import { brushFromStored, loadCustomBrushes, makeCustomBrush, saveCustomBrushes, tipFromImage } from '../ui/customBrushes';
 import { forgetTipImages } from '../ui/preview';
 import { Navigation } from './navigation';
+import { recoveryNotice, type GraphicsNotice } from './recoveryNotice';
 import { persisted, storedString } from './persisted';
 import { ENGINE_TOOLS, PANEL_TOOLS } from './registry';
 import { bumpView } from './resize';
@@ -88,6 +89,8 @@ export class AppStore {
   readonly confirmClear = signal(false);
   /** Experimental: store the simulation as 32-bit floats. Changes only when a switch has succeeded. */
   readonly highPrecision = persisted(PRECISION_KEY, { on: false }, v => ({ on: v.on === true }));
+  /** Whether the graphics are working, were lost, or came back without the painting. */
+  readonly graphics = signal<GraphicsNotice>({ kind: 'ok' });
   /** The precision a confirmation is waiting on, or null. */
   readonly precisionPrompt = signal<Precision | null>(null);
   readonly hintGone = signal(false);
@@ -125,6 +128,8 @@ export class AppStore {
       onHistoryChange: (list, index) => { this.unsaved.noteHistory(list.length, index); this.history.value = { list, index }; },
       onDocumentChange: d => this.syncDocument(d),
       onStrokeTool: t => { this.strokeTool.value = t; },
+      onContextLost: ({ canSave }) => { this.graphics.value = { kind: 'lost', canSave }; },
+      onContextRestored: outcome => this.contextRestored(outcome),
       onViewChange: (z, d) => {
         this.zoom.value = z;
         const cur = this.docSize.peek();
@@ -201,6 +206,17 @@ export class AppStore {
       showToast(`Could not switch: ${res.reason} Your painting is unchanged.`);
     }
   }
+
+  private contextRestored(outcome: RecoveryOutcome) {
+    const r = recoveryNotice(outcome, this.engine.canSaveAfterLoss);
+    this.graphics.value = r.notice;
+    if (r.unsaved) this.unsavedBeyondHistory.value = true;
+    if (this.highPrecision.peek().on && this.engine.precision === 'half') this.highPrecision.value = { on: false };
+    if (r.toast) showToast(r.toast, 8000);
+  }
+
+  /** The person has read that the painting could not be recovered. */
+  dismissGraphicsNotice() { if (this.graphics.peek().kind === 'unrecovered') this.graphics.value = { kind: 'ok' }; }
 
   setParams(p: Partial<Params>) { this.params.value = { ...this.params.value, ...p }; }
 
