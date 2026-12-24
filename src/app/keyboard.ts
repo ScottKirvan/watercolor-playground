@@ -7,6 +7,7 @@ import type { AppStore } from './store';
 export function useKeyboard(app: AppStore) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (app.graphics.peek().kind !== 'ok') return;
       if (e.target instanceof HTMLInputElement && e.target.type !== 'range') return;
       const k = e.key.toLowerCase();
       if ((e.metaKey || e.ctrlKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) app.redo(); else app.undo(); return; }
