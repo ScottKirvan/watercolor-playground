@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { useApp } from '../app/context';
 import { toast } from '../app/toast';
+import { precisionNotice } from '../app/precisionNotice';
 import { ghostPath } from '../draw/ghost';
 import { Icon } from '../ui/Icon';
 
@@ -51,6 +52,26 @@ export function FillChoice() {
       <div class="row">
         <button class="on" onClick={() => ref.useForFill(true)}><Icon name="image" size={16} /><span>Trace for fills</span></button>
         <button onClick={() => ref.useForFill(false)}><span>Just a reference</span></button>
+      </div>
+    </div>
+  );
+}
+
+/** Confirms switching the storage precision: it clears the undo history and changes memory use. */
+export function PrecisionDialog() {
+  const app = useApp();
+  const to = app.precisionPrompt.value;
+  const [w, h] = app.docSize.value;
+  const notice = to ? precisionNotice(to, w, h) : null;
+  return (
+    <div class="modal-backdrop" hidden={!notice}>
+      <div class="panel precision-dialog" role="dialog" aria-modal="true" aria-label={notice?.title ?? 'High precision'}>
+        <h2>{notice?.title}</h2>
+        {notice?.lines.map(l => <p key={l}>{l}</p>)}
+        <div class="row">
+          <button onClick={() => app.cancelPrecision()}><span>Cancel</span></button>
+          <button class="primary" onClick={() => app.confirmPrecision()}><span>Accept</span></button>
+        </div>
       </div>
     </div>
   );
