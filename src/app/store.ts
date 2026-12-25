@@ -22,6 +22,7 @@ import { ENGINE_TOOLS, PANEL_TOOLS } from './registry';
 import { bumpView } from './resize';
 import { showToast } from './toast';
 import type { PanelTool, PanelToolDef } from './tools';
+import { UnsavedTracker } from './unsaved';
 import { UpdateStore } from './updates';
 
 /** An engine tool or the id of a panel tool from the registry. */
@@ -78,8 +79,7 @@ export class AppStore {
   readonly previewHex = computed(() => (this.current.value.pigment.white ? '#3b4552' : this.current.value.hex));
   /** Every undo step, oldest first, and how many are applied. */
   readonly history = signal<{ list: StepInfo[]; index: number }>({ list: [], index: 0 });
-  /** Painting that has not been saved but whose undo history was cleared (a precision switch), so `canUndo` no longer shows it. */
-  private readonly unsavedBeyondHistory = signal(false);
+  private readonly unsaved = new UnsavedTracker();
   readonly canUndo = computed(() => this.history.value.index > 0);
   readonly canRedo = computed(() => this.history.value.index < this.history.value.list.length);
   /** Small panels that drop down under the action bar, one at a time. */
@@ -122,7 +122,7 @@ export class AppStore {
   constructor(canvas: HTMLCanvasElement, cursor: HTMLElement) {
     const size = this.paperSize.peek();
     this.engine = new WatercolorEngine(canvas, cursor, {
-      onHistoryChange: (list, index) => { this.history.value = { list, index }; },
+      onHistoryChange: (list, index) => { this.unsaved.noteHistory(list.length, index); this.history.value = { list, index }; },
       onDocumentChange: d => this.syncDocument(d),
       onStrokeTool: t => { this.strokeTool.value = t; },
       onViewChange: (z, d) => {
@@ -193,10 +193,8 @@ export class AppStore {
     const to = this.precisionPrompt.peek();
     this.precisionPrompt.value = null;
     if (!to) return;
-    const unsaved = this.hasUnsavedWork();
     const res = this.engine.setPrecision(to);
     if (res.ok) {
-      this.unsavedBeyondHistory.value = unsaved;
       this.highPrecision.value = { on: to === 'float32' };
       showToast(to === 'float32' ? 'High precision is on. Undo history cleared.' : 'High precision is off. Undo history cleared.');
     } else {
@@ -306,10 +304,10 @@ export class AppStore {
   dry() { this.engine.fix(); }
 
   /** Painting that opening a project, or an app update, would discard. */
-  hasUnsavedWork() { return this.canUndo.peek() || this.unsavedBeyondHistory.peek(); }
+  hasUnsavedWork() { return this.unsaved.dirty; }
 
   /** The painting has just been written to a project file. */
-  markSaved() { this.unsavedBeyondHistory.value = false; }
+  markSaved() { this.unsaved.markClean(); }
 
   /** Replace the painting with a saved project. */
   async openProject(data: ProjectData): Promise<void> {
@@ -353,7 +351,7 @@ export class AppStore {
     }
     this.chooseBrush(brush ?? this.builtIn[0]);
     this.confirmClear.value = false;
-    this.unsavedBeyondHistory.value = false;
+    this.unsaved.markClean();
     this.closePopovers();
   }
 

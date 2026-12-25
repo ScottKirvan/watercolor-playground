@@ -97,3 +97,27 @@ test('given a new version and a painting whose undo history a precision switch c
   await expect(page.getByRole('dialog', { name: 'Unsaved painting' })).toBeVisible();
   await stayedOnSamePage(page);
 });
+
+test('given a new version and a painting that was just saved, when the user updates, then the page reloads without asking to save', async ({ page }) => {
+  await visitAndWaitForNewVersion(page);
+  await paintAStroke(page);
+  await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
+  let downloaded = false;
+  page.on('download', () => { downloaded = true; });
+  await page.getByRole('dialog', { name: 'App update' }).getByRole('button', { name: 'Update', exact: true }).click();
+  await reloaded(page);
+  expect(downloaded).toBe(false);
+});
+
+test('given a painting saved and then painted on, when the user updates, then they are offered to save', async ({ page }) => {
+  await visitAndWaitForNewVersion(page);
+  await paintAStroke(page);
+  await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
+  const box = (await page.locator('canvas').first().boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.7);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.7, { steps: 12 });
+  await page.mouse.up();
+  await page.getByRole('dialog', { name: 'App update' }).getByRole('button', { name: 'Update', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Unsaved painting' })).toBeVisible();
+});
