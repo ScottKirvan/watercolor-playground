@@ -44,6 +44,13 @@ describe('UnsavedTracker', () => {
     expect(t.dirty).toBe(true);
   });
 
+  it('given a painting restored after the graphics were lost, when it is marked changed, then it is unsaved even with an empty history', () => {
+    const t = new UnsavedTracker();
+    t.noteHistory(0, 0);
+    t.markChanged();
+    expect(t.dirty).toBe(true);
+  });
+
   it('given a save, when a precision switch empties the history, then it is still saved', () => {
     const t = new UnsavedTracker();
     t.noteHistory(1, 1);
