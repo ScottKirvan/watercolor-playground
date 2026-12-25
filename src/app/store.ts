@@ -142,7 +142,7 @@ export class AppStore {
     this.reference = new ReferenceStore(this.engine);
     this.exporter = new ExportStore(this.engine, () => this.paper.peek().name);
     this.project = new ProjectStore(this);
-    this.updates = new UpdateStore({ hasUnsavedWork: () => this.canUndo.peek() || this.unsavedBeyondHistory.peek(), save: () => this.project.save() });
+    this.updates = new UpdateStore({ hasUnsavedWork: () => this.hasUnsavedWork(), save: () => this.project.save() });
 
     // mirror state into the engine (paper and reference changes are recorded as undo steps by the actions below)
     effect(() => this.engine.setParams(this.params.value));
@@ -193,7 +193,7 @@ export class AppStore {
     const to = this.precisionPrompt.peek();
     this.precisionPrompt.value = null;
     if (!to) return;
-    const unsaved = this.canUndo.peek() || this.unsavedBeyondHistory.peek();
+    const unsaved = this.hasUnsavedWork();
     const res = this.engine.setPrecision(to);
     if (res.ok) {
       this.unsavedBeyondHistory.value = unsaved;
@@ -304,6 +304,9 @@ export class AppStore {
   /** Go to the state after `index` steps (0 = before the first). */
   jumpTo(index: number) { this.engine.jumpTo(index); }
   dry() { this.engine.fix(); }
+
+  /** Painting that opening a project, or an app update, would discard. */
+  hasUnsavedWork() { return this.canUndo.peek() || this.unsavedBeyondHistory.peek(); }
 
   /** The painting has just been written to a project file. */
   markSaved() { this.unsavedBeyondHistory.value = false; }

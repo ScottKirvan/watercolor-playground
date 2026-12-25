@@ -60,7 +60,7 @@ async function withoutLinearFloat(page: Page) {
   });
 }
 
-const dialog = (page: Page) => page.locator('[role="dialog"][aria-modal="true"]');
+const dialog = (page: Page) => page.locator('.modal-backdrop:not([hidden]) [role="dialog"][aria-modal="true"]');
 
 test.describe('the high precision setting', () => {
   test.setTimeout(3 * 60_000);

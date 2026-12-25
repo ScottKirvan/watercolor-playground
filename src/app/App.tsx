@@ -12,6 +12,7 @@ import { Toolbar } from '../components/Toolbar';
 import { ZoomControl } from '../components/ZoomControl';
 import { ExportPanel } from '../export/ExportPanel';
 import { openLaunchedProjects } from '../project/launchFiles';
+import { OpenProjectPrompt } from '../components/OpenProjectPrompt';
 import { UpdatePrompt } from '../components/UpdatePrompt';
 import { ReferencePanel } from '../reference/ReferencePanel';
 import { RefFrame } from '../reference/RefFrame';
@@ -49,6 +50,7 @@ function Chrome() {
     <FillChoice />
     <PrecisionDialog />
     <UpdatePrompt />
+    <OpenProjectPrompt />
     <HandOverlay />
   </>;
 }
