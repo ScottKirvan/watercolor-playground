@@ -210,7 +210,7 @@ export class AppStore {
   private contextRestored(outcome: RecoveryOutcome) {
     const r = recoveryNotice(outcome, this.engine.canSaveAfterLoss);
     this.graphics.value = r.notice;
-    if (r.unsaved) this.unsavedBeyondHistory.value = true;
+    if (r.unsaved) this.unsaved.markChanged();
     if (this.highPrecision.peek().on && this.engine.precision === 'half') this.highPrecision.value = { on: false };
     if (r.toast) showToast(r.toast, 8000);
   }

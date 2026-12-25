@@ -13,6 +13,8 @@ export class UnsavedTracker {
     if (steps > 0 || applied > 0) this.changed.value = true;
   }
 
+  markChanged() { this.changed.value = true; }
+
   markClean() { this.changed.value = false; }
 
   get dirty() { return this.changed.peek(); }
