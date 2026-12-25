@@ -53,6 +53,14 @@ async function paintAStroke(page: Page) {
   await expect(undo(page)).toBeEnabled();
 }
 
+async function paintAnotherStroke(page: Page) {
+  const box = (await page.locator('canvas').first().boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.7);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.7, { steps: 12 });
+  await page.mouse.up();
+}
+
 const routes: Record<string, (page: Page, project: Project) => Promise<void>> = {
   'the Open button': async (page, project) => {
     await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -118,6 +126,33 @@ for (const [route, open] of Object.entries(routes)) {
       expect(download.suggestedFilename()).toMatch(/\.wcp$/);
       await expect.poll(() => toasts(page)).toContain(`Opened ${project.name}`);
       await expect(undo(page)).toBeDisabled();
+    });
+
+    test('given a painting that was just saved, when a project is opened, then it opens with no question', async ({ page, browser }) => {
+      const project = await saveProject(browser);
+      await start(page);
+      await paintAStroke(page);
+      await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
+      await expect.poll(async () => (await toasts(page)).some(t => t.startsWith('Saved project'))).toBe(true);
+
+      await open(page, project);
+
+      await expect.poll(() => toasts(page)).toContain(`Opened ${project.name}`);
+      await expect(prompt(page)).toBeHidden();
+    });
+
+    test('given a painting saved and then painted on, when a project is opened, then it asks first', async ({ page, browser }) => {
+      const project = await saveProject(browser);
+      await start(page);
+      await paintAStroke(page);
+      await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]);
+      await paintAnotherStroke(page);
+
+      await open(page, project);
+
+      await expect(prompt(page)).toBeVisible();
+      await page.waitForTimeout(1000);
+      expect(await toasts(page)).not.toContain(`Opened ${project.name}`);
     });
 
     test('given a blank sheet, when a project is opened, then it opens with no question', async ({ page, browser }) => {
