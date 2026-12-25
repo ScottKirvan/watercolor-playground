@@ -1,9 +1,11 @@
 import { BRUSH_PRESETS, buildBrush, type Brush } from './brushes';
+import { GraphicsError } from './errors';
 import { GL, type DoubleTarget, type Format, type Program, type Rect, type Target } from './gl';
 import { planSteps, SIM_STEP } from './fixedStep';
 import { History, type StepInfo, type StepKind } from './history';
 import { DEFAULT_PAPER, linearRGB, PAPERS, type PaperPreset } from './papers';
 import { probeFloat32, storageFormats, type Precision, type Support } from './precision';
+import { ShadowCopy } from './shadowCopy';
 import * as S from './shaders';
 import { pigmentFromHex, type Pigment } from './spectral';
 
@@ -34,7 +36,18 @@ export interface EngineCallbacks {
   onStrokeTool?(tool: Tool | null): void;
   /** The view was zoomed or panned (`zoom` 1 = one document texel per CSS pixel). */
   onViewChange?(zoom: number, docSize: [number, number]): void;
+  /** The graphics context was lost. The painting is held on the CPU if `canSave`; `snapshot()` then returns that copy. */
+  onContextLost?(info: { canSave: boolean }): void;
+  /** The context came back (or could not be rebuilt: 'failed') and this is what happened to the painting. */
+  onContextRestored?(outcome: RecoveryOutcome): void;
 }
+
+/**
+ * What became of the painting when the graphics context returned: 'recovered' from a copy that was current,
+ * 'recovered-older' from a copy taken before the last changes, 'blank' when there was no copy so the painting
+ * is gone, 'fresh' when there was nothing to lose, 'failed' when the graphics could not be rebuilt at all.
+ */
+export type RecoveryOutcome = 'recovered' | 'recovered-older' | 'blank' | 'fresh' | 'failed';
 
 export type ExportFormat = 'png' | 'jpeg' | 'webp';
 export type ExportBackground = 'transparent' | 'paper' | 'white';
@@ -71,6 +84,7 @@ export interface DocumentSnapshot {
 /** How the display shader composites: on screen (with the reference) or for an export. */
 const MODE = { screen: 0, paper: 1, transparent: 2, white: 3 } as const;
 const MAX_REF_SIDE = 4096;
+const BACKUP_IDLE_MS = 1500;   // how long the painting must sit still before it is copied to the CPU
 
 interface Sample { x: number; y: number; p: number; t: number; tx: number; ty: number }
 
@@ -105,8 +119,9 @@ interface StepMeta {
 }
 const STROKE_LABEL: Record<Tool, string> = { brush: 'Brush stroke', water: 'Water', pen: 'Pen', lift: 'Lift' };
 
-const RGBA8: Format = { internal: WebGL2RenderingContext.RGBA8, format: WebGL2RenderingContext.RGBA, type: WebGL2RenderingContext.UNSIGNED_BYTE };
-const FLOAT_RG: Format = { internal: WebGL2RenderingContext.RG32F, format: WebGL2RenderingContext.RG, type: WebGL2RenderingContext.FLOAT };
+// numeric, because a browser without WebGL2 has no WebGL2RenderingContext to read them from, and the app must still start far enough to say so
+const RGBA8: Format = { internal: 0x8058, format: 0x1908, type: 0x1401 };
+const FLOAT_RG: Format = { internal: 0x8230, format: 0x8227, type: 0x1406 };
 const FILL_WATER_LEAD = 10;    // px the water runs ahead of the pigment in a bucket fill
 const FILL_WIDTH = 24;         // px over which a bucket fill's front ramps up
 const FILL_JITTER = 3;         // px the paper grain roughens a bucket fill's front
@@ -139,6 +154,11 @@ export function clampDocSize(w: number, h: number, maxSide = MAX_DOC_LONG): [num
   h = Math.max(MIN_DOC_SIDE, Math.round(h) || MIN_DOC_SIDE);
   const s = Math.min(1, Math.min(MAX_DOC_LONG, maxSide) / Math.max(w, h), Math.sqrt(MAX_DOC_PIXELS / (w * h)));
   return [Math.max(MIN_DOC_SIDE, Math.round(w * s)), Math.max(MIN_DOC_SIDE, Math.round(h * s))];
+}
+
+function requireFloatTargets(gl: WebGL2RenderingContext) {
+  if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float'))
+    throw new GraphicsError('no-float-targets', 'This GPU cannot render to floating-point textures.');
 }
 
 const union = (a: Rect | null, b: Rect): Rect =>
@@ -195,6 +215,8 @@ export class WatercolorEngine {
   private maskPixels = new Uint8Array(0);
   private maskCounter = 0;
   private history!: History;
+  private lost = false;
+  private shadow: ShadowCopy<DocumentSnapshot>;
   private storage: Precision = 'half';
   private float32Support: Support | null = null;
 
@@ -236,13 +258,32 @@ export class WatercolorEngine {
       alpha: false, depth: false, stencil: false, antialias: false, preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
-    if (!gl) throw new Error('WebGL2 is not available in this browser.');
-    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float'))
-      throw new Error('This GPU cannot render to floating-point textures.');
+    if (!gl) {
+      throw typeof WebGL2RenderingContext === 'undefined'
+        ? new GraphicsError('no-webgl2', 'WebGL2 is not available in this browser.')
+        : new GraphicsError('context-unavailable', 'The browser did not create a WebGL2 context.');
+    }
+    if (gl.isContextLost()) throw new GraphicsError('context-lost', 'The graphics context was lost.');
+    requireFloatTargets(gl);
     this.gl = gl;
     this.g = new GL(gl);
     gl.disable(gl.BLEND);
-    this.programs = {
+    this.programs = this.buildPrograms();
+    this.shadow = new ShadowCopy(() => this.captureSnapshot(), () => this.stroke !== null || this.raf !== 0, BACKUP_IDLE_MS);
+    while (gl.getError() !== gl.NO_ERROR) { /* drain stale errors so only the allocation's are seen */ }
+    this.fitCanvas();
+    if (precision === 'float32') this.startInFloat32(size ?? this.screenSize);
+    else {
+      this.createDocument(size ?? this.screenSize);
+      this.checkAllocation();
+    }
+    this.attachInput();
+    this.attachContextLoss();
+    this.schedule();
+  }
+
+  private buildPrograms(): Record<string, Program> {
+    return {
       splat: this.g.program(S.splatFS),
       stamp: this.g.program(S.stampFS),
       fill: this.g.program(S.fillFS),
@@ -264,11 +305,6 @@ export class WatercolorEngine {
       paperSwatch: this.g.program(S.paperSwatchFS),
       display: this.g.program(S.displayFS),
     };
-    this.fitCanvas();
-    if (precision === 'float32') this.startInFloat32(size ?? this.screenSize);
-    else this.createDocument(size ?? this.screenSize);
-    this.attachInput();
-    this.schedule();
   }
 
   /** Why a 'float32' start fell back to 'half', if it did. */
@@ -364,9 +400,38 @@ export class WatercolorEngine {
   }
 
   /** The targets that hold the sheet (not the sim grids, not the history atlases). */
-  private docTargets(): Target[] {
-    return [this.velocity.read, this.velocity.write, this.pressure.read, this.pressure.write, this.divergence, this.curl,
-      this.ink.read, this.ink.write, this.fixed, this.wet.read, this.wet.write, this.paper, this.wetMask];
+  private docTargets(): Target[] { return this.sheetTargets(this.takeSheet()); }
+
+  /** Everything `allocateTargets` assigns: the sheet's size and its targets. */
+  private takeSheet() {
+    const { dw, dh, velocity, pressure, divergence, curl, ink, fixed, wet, paper, wetMask, maskPixels } = this;
+    return { dw, dh, velocity, pressure, divergence, curl, ink, fixed, wet, paper, wetMask, maskPixels };
+  }
+
+  private sheetTargets(s: ReturnType<WatercolorEngine['takeSheet']>): Target[] {
+    return [s.velocity.read, s.velocity.write, s.pressure.read, s.pressure.write, s.divergence, s.curl,
+      s.ink.read, s.ink.write, s.fixed, s.wet.read, s.wet.write, s.paper, s.wetMask];
+  }
+
+  /**
+   * Install new blank targets for a `w`×`h` sheet and return the sheet they replaced, whose targets
+   * the caller frees (or, if its next step fails, puts back with `putBackSheet`). If the GPU refuses,
+   * nothing is left allocated and the engine still has the sheet it had.
+   */
+  private allocateSheet(w: number, h: number) {
+    const old = this.takeSheet();
+    this.dw = w; this.dh = h;
+    try { this.g.guard(() => this.allocateTargets()); } catch (e) {
+      Object.assign(this, old);
+      throw e;
+    }
+    return old;
+  }
+
+  /** Free the sheet now installed and reinstall `old` (from `allocateSheet`). */
+  private putBackSheet(old: ReturnType<WatercolorEngine['takeSheet']>) {
+    this.docTargets().forEach(t => this.g.disposeTarget(t));
+    Object.assign(this, old);
   }
 
   /** (Re)create a blank `w`×`h` sheet. Discards the painting. */
@@ -405,22 +470,26 @@ export class WatercolorEngine {
    * Change the sheet to `w`×`h` texels, keeping the painting at its size and centred:
    * a bigger sheet adds blank paper around it, a smaller one crops it. The paper grain
    * stays registered under the paint. The change is one undo step; the steps before it
-   * are forgotten (their undo tiles belong to the old sheet).
+   * are forgotten (their undo tiles belong to the old sheet). If the GPU cannot allocate the
+   * new sheet this throws and the engine keeps the sheet, painting and undo history it had.
    */
   resizeDocument(w: number, h: number) {
+    if (this.lost) throw new GraphicsError('context-lost', 'The graphics context was lost.');
     [w, h] = clampDocSize(w, h, this.maxSide);
     const ow = this.dw, oh = this.dh;
     if (w === ow && h === oh) return;
-    this.stroke = null;
-    this.dropFill();
-    this.queue = [];
     const { g } = this;
     const ox = Math.round((w - ow) / 2), oy = Math.round((h - oh) / 2);
     const meta: StepMeta = { ...this.currentMeta(), whole: this.captureWhole(), paperOrigin: [...this.paperOrigin] };
-    const old = { targets: this.docTargets(), ink: this.ink.read, fixed: this.fixed, wet: this.wet.read };
-    this.dw = w; this.dh = h;
-    this.allocateTargets();
-    this.history.beginBoundary({ kind: 'resize', label: `Resize ${w} × ${h}` }, meta, w, h);
+    const prev = this.allocateSheet(w, h);
+    try { this.history.beginBoundary({ kind: 'resize', label: `Resize ${w} × ${h}` }, meta, w, h); } catch (e) {
+      this.putBackSheet(prev);
+      throw e;
+    }
+    this.stroke = null;
+    this.dropFill();
+    this.queue = [];
+    const old = { targets: this.sheetTargets(prev), ink: prev.ink.read, fixed: prev.fixed, wet: prev.wet.read };
 
     // the overlap of the old sheet (shifted by ox, oy) and the new one
     const sx = Math.max(0, -ox), sy = Math.max(0, -oy), dx = Math.max(0, ox), dy = Math.max(0, oy);
@@ -465,14 +534,7 @@ export class WatercolorEngine {
   }
 
   /** Throws if the GPU reported an error (out of memory, a lost context) since the last check. */
-  private checkAllocation() {
-    const { gl } = this;
-    if (gl.isContextLost()) throw new Error('The graphics context was lost.');
-    const err = gl.getError();
-    if (err === gl.NO_ERROR) return;
-    while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
-    throw new Error(err === gl.OUT_OF_MEMORY ? 'The GPU ran out of memory.' : `The GPU reported an error (0x${err.toString(16)}).`);
-  }
+  private checkAllocation() { this.g.check(); }
 
   /**
    * Re-create the simulation's state in `precision`, keeping the painting (the layers go through the
@@ -481,6 +543,7 @@ export class WatercolorEngine {
    * is returned: the painting is never left blank.
    */
   setPrecision(precision: Precision): Support {
+    if (this.lost) return { ok: false, reason: 'The graphics context was lost.' };
     if (precision === this.storage) return { ok: true };
     if (precision === 'float32') {
       const support = this.float32Storage;
@@ -599,8 +662,18 @@ export class WatercolorEngine {
     this.notifyHistory();
   }
 
-  /** The painting as it is now, ready to be saved. */
+  /**
+   * The painting as it is now, ready to be saved. While the graphics context is lost this is the last
+   * CPU copy (the GPU's memory is gone), or throws if there is none.
+   */
   snapshot(): DocumentSnapshot {
+    if (!this.lost) return this.captureSnapshot();
+    const copy = this.shadow.value;
+    if (!copy) throw new Error('The graphics were lost before the painting could be copied.');
+    return copy;
+  }
+
+  private captureSnapshot(): DocumentSnapshot {
     const m = this.currentMeta();
     return {
       whole: this.captureWhole(),
@@ -611,18 +684,59 @@ export class WatercolorEngine {
     };
   }
 
-  /** Replace the painting with a saved one. History starts afresh. */
+  /**
+   * Give the engine a blank `w`×`h` sheet and a fresh undo history in place of the ones it has.
+   * If the GPU refuses, this throws and the painting is still there. The new and old sheets are
+   * first allocated side by side, which keeps the undo history on failure; when that does not fit,
+   * the old painting is copied to the CPU, freed, and rebuilt from the copy if the new sheet
+   * cannot be allocated either (the undo history is then lost, but never the painting).
+   */
+  private replaceSheet(w: number, h: number) {
+    const side = () => {
+      const prev = this.allocateSheet(w, h);
+      const prevHistory = this.history;
+      try { this.g.guard(() => this.allocateHistory()); } catch (e) {
+        this.putBackSheet(prev);
+        this.history = prevHistory;
+        throw e;
+      }
+      this.sheetTargets(prev).forEach(t => this.g.disposeTarget(t));
+      prevHistory.dispose();
+    };
+    try { side(); return; } catch (e) {
+      if (this.lost) throw e;   // recovering from a lost context: there is no old sheet to keep
+      let whole: WholeDoc;
+      try { whole = this.captureWhole(); } catch { throw e; }
+      const [ow, oh] = [this.dw, this.dh];
+      this.docTargets().forEach(t => this.g.disposeTarget(t));
+      this.history.dispose();
+      const build = (bw: number, bh: number) => this.g.guard(() => {
+        this.dw = bw; this.dh = bh;
+        this.allocateTargets();
+        this.allocateHistory();
+      });
+      try { build(w, h); } catch (second) {
+        build(ow, oh);
+        this.drawPaper(this.paper, this.paperOrigin, this.paperScale);
+        this.everPainted = null;
+        this.uploadWhole(whole);
+        this.dirty = null;
+        this.dirtyAll = true;
+        this.notifyHistory();
+        throw second;
+      }
+    }
+  }
+
+  /** Replace the painting with a saved one. History starts afresh. If the GPU cannot hold it this throws and the current painting is kept. */
   restore(s: DocumentSnapshot) {
     const [w, h] = clampDocSize(s.whole.w, s.whole.h, this.maxSide);
     if (w !== s.whole.w || h !== s.whole.h) throw new Error(`This sheet (${s.whole.w} × ${s.whole.h}) is too large for this GPU.`);
+    this.replaceSheet(w, h);
     this.stroke = null;
     this.dropFill();
     this.queue = [];
     if (this.ref) { this.gl.deleteTexture(this.ref.tex); this.ref = null; }
-    this.g.disposeTargets();
-    this.dw = w; this.dh = h;
-    this.allocateTargets();
-    this.allocateHistory();
     this.resetPaintState();
 
     this.paperPreset = PAPERS.find(p => p.id === s.paper.id) ?? DEFAULT_PAPER;
@@ -650,8 +764,94 @@ export class WatercolorEngine {
     this.fitMode = s.view.fitted;
     if (this.fitMode) this.fitZoom(); else this.updateView();
     this.notifyHistory();
+    this.shadow.adopt(s);
     this.callbacks.onDocumentChange?.(this.docState());
     this.schedule();
+  }
+
+  /* ------------------------------------------------------- context loss */
+
+  /** True while the graphics context is lost (or could not be rebuilt): nothing can be drawn. */
+  get contextLost() { return this.lost; }
+
+  /** Whether there is a copy of a non-blank painting to save while the context is lost. */
+  get canSaveAfterLoss() { const c = this.shadow.value; return !!c && c.whole.rect !== null; }
+
+  /** Whether the CPU copy that a lost context would be rebuilt from is current. */
+  get backedUp() { return !this.shadow.stale; }
+
+  private attachContextLoss() {
+    const listen = (el: EventTarget, type: string, fn: (e: Event) => void) => {
+      el.addEventListener(type, fn);
+      this.disposers.push(() => el.removeEventListener(type, fn));
+    };
+    listen(this.canvas, 'webglcontextlost', e => {
+      e.preventDefault();   // without this the browser never restores the context
+      this.handleContextLost();
+    });
+    listen(this.canvas, 'webglcontextrestored', () => this.handleContextRestored());
+    // mobile browsers reclaim a hidden page's graphics, so copy the painting while it can still be read
+    const backUp = () => { if (!this.lost && !this.gl.isContextLost()) this.shadow.flush(); };
+    listen(document, 'visibilitychange', () => { if (document.visibilityState === 'hidden') backUp(); });
+    listen(window, 'pagehide', backUp);
+  }
+
+  private handleContextLost() {
+    if (this.lost) return;
+    this.lost = true;
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    this.shadow.pause();
+    this.stroke = null;
+    this.queue = [];
+    this.fill = null;
+    this.callbacks.onStrokeTool?.(null);
+    this.callbacks.onContextLost?.({ canSave: this.canSaveAfterLoss });
+  }
+
+  private handleContextRestored() {
+    if (!this.lost) return;
+    const copy = this.shadow.value;
+    const changedSince = this.shadow.stale;
+    const painted = this.everPainted !== null;
+    const refImage = this.ref?.src ?? null;
+    let outcome: RecoveryOutcome;
+    try {
+      this.rebuildGraphics();
+      if (copy) {
+        this.restore(copy);
+        outcome = copy.whole.rect === null && painted ? 'blank' : changedSince ? 'recovered-older' : 'recovered';
+      } else {
+        this.createDocument([this.dw, this.dh]);
+        this.uploadReference(refImage);
+        outcome = painted ? 'blank' : 'fresh';
+      }
+    } catch {
+      this.callbacks.onContextRestored?.('failed');
+      return;
+    }
+    this.lost = false;
+    this.dirtyAll = true;
+    this.schedule();
+    this.callbacks.onContextRestored?.(outcome);
+  }
+
+  /** Everything the browser threw away with the context, made again on the same (restored) context object. */
+  private rebuildGraphics() {
+    const { gl } = this;
+    requireFloatTargets(gl);
+    this.g = new GL(gl);
+    gl.disable(gl.BLEND);
+    this.programs = this.buildPrograms();
+    this.tipTextures.clear();
+    this.ref = null;
+    this.float32Support = null;
+    const f32 = this.float32Storage;
+    if (this.storage === 'float32' && !f32.ok) {
+      this.precisionFallback = f32.reason;
+      this.storage = 'half';
+    }
+    while (gl.getError() !== gl.NO_ERROR) { /* drain */ }
   }
 
   /* ---------------------------------------------------------------- view */
@@ -1074,6 +1274,7 @@ export class WatercolorEngine {
 
   /** Dry everything and bake the mobile pigment into the paper. */
   fix() {
+    if (this.lost) return;
     if (!this.painted || this.fixTimer > 0) return;
     this.beginStep('dry', 'Dry');
     // the fixed layer only ever changes here, so it is only snapshotted here
@@ -1086,6 +1287,7 @@ export class WatercolorEngine {
 
   /** Wipe the paint as one undo step. The sheet (and its grain) stays. */
   clear() {
+    if (this.lost) return;
     this.stroke = null;
     this.queue = [];
     if (!this.everPainted && !this.fill) return;   // already blank
@@ -1128,6 +1330,7 @@ export class WatercolorEngine {
 
   /** Step through history in either direction. */
   private travel(dir: 'undo' | 'redo', notify = true) {
+    if (this.lost) return;
     this.stroke = null;
     this.dropFill();
     this.queue = [];
@@ -1167,6 +1370,7 @@ export class WatercolorEngine {
   }
 
   private notifyHistory() {
+    this.shadow.markChanged();
     this.seenEvictions = this.history.evictions;
     const { list, index } = this.history.entries();
     this.callbacks.onHistoryChange?.(list, index);
@@ -1222,6 +1426,7 @@ export class WatercolorEngine {
 
   destroy() {
     cancelAnimationFrame(this.raf);
+    this.shadow.dispose();
     this.dropFill();
     this.disposers.forEach(d => d());
     this.tipTextures.forEach(t => this.gl.deleteTexture(t));
@@ -1249,7 +1454,7 @@ export class WatercolorEngine {
 
     on(c, 'pointerdown', e => {
       e.preventDefault();
-      if (!this.interactive || this.nav || e.button === 1) return;
+      if (!this.interactive || this.nav || e.button === 1 || this.lost) return;
       if (this.stroke) return;                       // one stroke at a time (palm rejection)
       if (e.pointerType === 'pen') this.pencilSeen = true;
       try { c.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
@@ -1931,7 +2136,7 @@ export class WatercolorEngine {
   /* ------------------------------------------------------------ main loop */
 
   private schedule() {
-    if (!this.raf) {
+    if (!this.raf && !this.lost) {
       this.lastFrame = performance.now();
       this.raf = requestAnimationFrame(this.frame);
     }
@@ -1957,6 +2162,7 @@ export class WatercolorEngine {
 
   private frame = (now: number) => {
     this.raf = 0;
+    if (this.lost) return;
     const dt = clamp((now - this.lastFrame) / 1000, 1 / 240, 1 / 30);
     this.lastFrame = now;
     const elapsed = this.simClock === null ? SIM_STEP : Math.max(0, (now - this.simClock) / 1000);
@@ -1972,6 +2178,7 @@ export class WatercolorEngine {
       this.simAcc = plan.acc;
       steps = plan.steps;
       for (let i = 0; i < steps && this.active; i++) this.simulate();
+      this.shadow.markChanged();
     } else {
       this.simAcc = 0;
       this.simClock = null;

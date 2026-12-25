@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
+import { GraphicsError } from '../engine/errors';
 import { ActionBar } from '../components/ActionBar';
 import { BrushLibrary } from '../components/BrushLibrary';
 import { HandOverlay } from '../components/HandOverlay';
 import { HistoryPanel } from '../components/HistoryPanel';
-import { DropChoice, FillChoice, Ghost, PrecisionDialog, Toast } from '../components/Overlays';
+import { DropChoice, FillChoice, Ghost, GraphicsDialog, PrecisionDialog, Toast } from '../components/Overlays';
 import { Palette } from '../components/Palette';
 import { Paper } from '../components/Paper';
 import { PaperPanel } from '../components/PaperPanel';
@@ -20,8 +21,11 @@ import { AppContext, useApp } from './context';
 import { useKeyboard } from './keyboard';
 import { watchForUpdates } from './serviceWorker';
 import { bumpResize } from './resize';
+import { describeStartupError, type StartupMessage } from './startupError';
 import type { AppStore } from './store';
 import { showToast } from './toast';
+
+const numbered = (src: string) => src.split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n');
 
 /** Everything but the paper: toolbars, panels and overlays. Rendered once the engine exists. */
 function Chrome() {
@@ -49,6 +53,7 @@ function Chrome() {
     <DropChoice />
     <FillChoice />
     <PrecisionDialog />
+    <GraphicsDialog />
     <UpdatePrompt />
     <OpenProjectPrompt />
     <HandOverlay />
@@ -57,7 +62,7 @@ function Chrome() {
 
 export function App() {
   const [app, setApp] = useState<AppStore | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<StartupMessage | null>(null);
 
   useEffect(() => {
     if (app && import.meta.env.DEV) (window as unknown as { app: AppStore; engine: unknown }).app = app, (window as unknown as { engine: unknown }).engine = app.engine;
@@ -66,7 +71,15 @@ export function App() {
   useEffect(() => { if (app) openLaunchedProjects(app); }, [app]);
   useEffect(() => { if (app) watchForUpdates(app.updates); }, [app]);
 
-  if (error) return <div class="error"><p>{error}</p><p class="sub">A browser with WebGL2 is required.</p></div>;
+  if (error) {
+    return (
+      <div class="error" role="alert">
+        <p>{error.message}</p>
+        <p class="sub">{error.hint}</p>
+        {error.detail && <details><summary>Technical details</summary><pre>{error.detail}</pre></details>}
+      </div>
+    );
+  }
 
   // drop an image anywhere to use it as the reference or make a brush from it
   const onDragOver = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
@@ -82,7 +95,10 @@ export function App() {
   return (
     <AppContext.Provider value={app}>
       <div class="app" onDragOver={onDragOver} onDrop={onDrop}>
-        <Paper app={app} onReady={setApp} onError={e => setError(e instanceof Error ? e.message : String(e))} />
+        <Paper app={app} onReady={setApp} onError={e => {
+          console.error(e instanceof GraphicsError && e.source ? `${e.message}\n${numbered(e.source)}` : e);
+          setError(describeStartupError(e));
+        }} />
         {app && <Chrome />}
         <Toast />
       </div>

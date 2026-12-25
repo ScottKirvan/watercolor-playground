@@ -57,6 +57,39 @@ export function FillChoice() {
   );
 }
 
+/** Shown while the graphics are lost, and after they come back without the painting. It blocks the app: nothing can be painted meanwhile. */
+export function GraphicsDialog() {
+  const app = useApp();
+  const g = app.graphics.value;
+  const lost = g.kind === 'lost', failed = g.kind === 'failed';
+  const canSave = (lost || failed) && g.canSave;
+  const title = lost ? 'The graphics were interrupted' : failed ? 'The graphics could not be restarted' : 'The painting could not be recovered';
+  return (
+    <div class="modal-backdrop" hidden={g.kind === 'ok'}>
+      <div class="panel precision-dialog" role="alertdialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
+        {lost && <>
+          <p>The graphics card was reset or the browser took back its graphics memory. The app is waiting for the graphics to come back.</p>
+          <p>{canSave ? 'Your painting is held in memory. You can save what is left as a project file now, or reload the page, which discards it.' : 'There is no painting to save yet. Reload the page if the graphics do not come back.'}</p>
+        </>}
+        {failed && <>
+          <p>The graphics came back but the app could not set them up again. Reload the page.</p>
+          {canSave && <p>Your painting is still held in memory. Save what is left as a project file before reloading.</p>}
+        </>}
+        {g.kind === 'unrecovered' && <>
+          <p>The graphics are back, but they were lost before a copy of the painting could be made, so it is gone. You have a blank sheet.</p>
+          <p>The app keeps a copy of your painting a moment after you stop painting, and when the page is hidden, so this only happens when the graphics are lost mid-stroke or right after painting begins.</p>
+        </>}
+        <div class="row">
+          {canSave && <button onClick={() => void app.project.save()}><span>Save what is left</span></button>}
+          {(lost || failed) && <button class="primary" onClick={() => location.reload()}><span>Reload</span></button>}
+          {g.kind === 'unrecovered' && <button class="primary" onClick={() => app.dismissGraphicsNotice()}><span>OK</span></button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Confirms switching the storage precision: it clears the undo history and changes memory use. */
 export function PrecisionDialog() {
   const app = useApp();

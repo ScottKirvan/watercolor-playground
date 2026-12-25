@@ -23,6 +23,12 @@ The fork adds an installable, offline-capable PWA layer, tests, CI and release t
   Every fragment shader in `src/engine/shaders.ts` must start from the shared `HEADER`: it
   raises `int` and `sampler2D` to `highp` (GLSL ES defaults are `mediump int`, possibly 16-bit,
   and `lowp` samplers), and `shaders.test.ts` fails any `*FS` export that lacks it.
+- Graphics failure handling: `src/engine/errors.ts` (`GraphicsError` kinds), `GL.guard`/`GL.check` in
+  `gl.ts` (a failed allocation frees what it made and throws; WebGL itself only reports out-of-memory via
+  `getError`), context loss in `Engine.ts` ("context loss" section: a debounced CPU copy via
+  `shadowCopy.ts`, rebuilt through `restore()` when the context returns), and the user-facing text in
+  `src/app/startupError.ts` and `src/app/recoveryNotice.ts`. E2E specs that fake these failures share
+  `tests/e2e/support/graphics.ts` and launch with live-GL flags (see the note there).
 - `src/app/` — app state (`store.ts`), tool registry (`registry.ts`), keyboard, PWA updates.
 - `src/text/`, `src/shapes/`, `src/fill/`, `src/draw/`, `src/reference/`, `src/export/`,
   `src/project/`, `src/hand/` — feature tools; `src/components/` and `src/ui/` for UI.
