@@ -18,6 +18,9 @@ export class ProjectStore {
   /** What the first row of the history list is called. */
   readonly baseline = signal<'Blank sheet' | 'Opened project'>('Blank sheet');
 
+  /** A project waiting for the person to say what happens to the painting it would replace. */
+  readonly pendingOpen = signal<File | null>(null);
+
   constructor(private app: AppStore) {}
 
   requestOpen() { this.openRequest.value++; }
@@ -62,7 +65,29 @@ export class ProjectStore {
     }
   }
 
+  /** Opens at once on a painting with nothing to lose; otherwise asks first and resolves false. */
   async open(file: File): Promise<boolean> {
+    if (this.busy.peek()) return false;
+    if (this.app.hasUnsavedWork()) { this.pendingOpen.value = file; return false; }
+    return this.load(file);
+  }
+
+  cancelOpen() { this.pendingOpen.value = null; }
+
+  openWithoutSaving() {
+    const file = this.pendingOpen.peek();
+    this.pendingOpen.value = null;
+    if (file) void this.load(file);
+  }
+
+  async saveThenOpen() {
+    const file = this.pendingOpen.peek();
+    if (!file || !(await this.save())) return;
+    this.pendingOpen.value = null;
+    await this.load(file);
+  }
+
+  private async load(file: File): Promise<boolean> {
     if (this.busy.peek()) return false;
     this.busy.value = 'opening';
     try {
